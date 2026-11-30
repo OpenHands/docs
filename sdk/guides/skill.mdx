@@ -141,7 +141,8 @@ for the conceptual overview.
 
 Rules add **zero baseline cost**: they are excluded from `<available_skills>` and `<REPO_CONTEXT>`
 and are never model-invocable (`disable_model_invocation` is forced on). Nothing is loaded until a
-matching file is touched, and each rule is injected only once per conversation.
+matching file is touched. A rule is deduplicated while its earlier injection
+remains in the active conversation context.
 
 ```python icon="python" focus={6}
 from openhands.sdk.skills import PathTrigger, Skill
@@ -194,6 +195,30 @@ Patterns use gitignore-style matching against the workspace-relative POSIX path 
 - Rules are repo-scoped — touching a file outside the workspace never fires a rule.
 - Injection is available for local conversations. ACP-backed conversations do not inject path rules, because the ACP server owns tool execution.
 </Note>
+
+### Activation Across Condensation and Branches
+
+Keyword skills and path rules are deduplicated while their carrying events
+remain in the active view. If condensation forgets an injection, the next
+matching user message or file touch can inject it again. This recovery is driven
+by the trigger; it does not pin skill content across condensation or require the
+LLM-generated summary to preserve the instructions.
+
+Forks and navigation use the selected branch's surviving activations. A fork
+from an earlier event does not inherit activations from later turns, and moving
+the conversation HEAD back removes activations from the abandoned branch.
+
+`activated_knowledge_skills`, `activated_path_rules`, and `invoked_skills` remain
+serialized lists on local conversation state. Their snapshots are reconciled
+from event metadata when the view is rebuilt. A successful direct `invoke_skill`
+call records its name immediately; rebuilding the view retains names whose
+successful observations are still present. Skills remain callable even when
+listed in `invoked_skills`.
+
+Older persisted events load without the new path-rule metadata. Their rule
+content is preserved, and a later matching file touch can inject a rule again.
+New observations record their activated rule names, so later loads can deduplicate
+them without matching the current skill catalog against historical events.
 
 ## Progressive Disclosure (AgentSkills Standard)
 
