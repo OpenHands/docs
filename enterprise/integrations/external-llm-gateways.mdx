@@ -539,10 +539,53 @@ model. See the
 [conversation-tags example](https://github.com/OpenHands/enterprise-cookbook/tree/main/conversation-tags)
 for a working round-trip.
 
-**What appears at the gateway.** Nothing. Tags live on the OpenHands
-conversation record and never touch the LLM request.
+**What appears at the gateway.** This recipe uses the tags on the
+OpenHands conversation record. To send selected tags per request, enable
+Recipe 6.
 
 **Limits.** Not real-time. Reconciliation is a batch job.
+
+### Recipe 6: Per-request attribution with conversation tags
+
+**Use when** you want to group gateway spend by conversation or filter it
+by ticket, team, or product. Use a runtime that includes
+[SDK PR #7175](https://github.com/OpenHands/software-agent-sdk/pull/7175).
+
+**How.**
+
+1. Set `OH_LLM_GATEWAY_ATTRIBUTION` in the environment of the process
+   that sends the LLM requests. For remote conversations, that is the
+   agent server in the sandbox. The value maps API base URLs to tag keys:
+
+   ```bash
+   export OH_LLM_GATEWAY_ATTRIBUTION='{"https://gateway.example.com/v1":["ticket","team","product"]}'
+   ```
+
+   Match the API base URL used by the LLM profile, including its path.
+   If the SDK calls bundled LiteLLM, use that proxy's base URL and enable
+   [client header forwarding](#recipe-2-per-user-or-per-profile-attribution-with-extra_headers)
+   on the hop to your gateway. Use a trusted endpoint that does not redirect
+   requests outside its trust boundary.
+2. Add the selected tags when starting a conversation, for example
+   `ticket=DEMO-42` and `team=apps`. Use lowercase alphanumeric keys
+   and values of 1 to 256 printable ASCII characters without leading
+   or trailing whitespace. Configure your gateway to record the headers
+   in its usage logs.
+
+**What appears at the gateway.** `x-openhands-root-session-id` holds
+the main conversation ID. `x-openhands-tag-<key>` carries each selected
+tag with a header-safe value. `x-litellm-session-id` identifies the
+agent conversation that made the call. Start a conversation that
+delegates a task and check that both calls have the same root ID and
+tags and distinct agent session IDs.
+
+Nested SDK Task agents inherit the root ID and tags, including when
+they use their own model profiles. Each profile's API base must be
+configured for attribution. Child conversations launched through the
+Agent Server API use their own root ID.
+
+To join gateway logs to OpenHands usage data, see the
+[Conversation Usage Dashboard cookbook](/cookbook/conversation-usage-dashboard).
 
 ### Choosing a recipe
 
@@ -553,6 +596,7 @@ conversation record and never touch the LLM request.
 | Static gateway auth header, Custom LLM provider | Recipe 3 |
 | Metadata in LiteLLM spend logs on both sides of the chain | Recipe 4 |
 | Batch reconciliation after the fact | Recipe 5 |
+| Per-request spend by conversation or tag | Recipe 6 |
 
 Recipes are not mutually exclusive. A common combination is Recipe 1
 (per-team keys) plus Recipe 2 (per-user headers within a team).
