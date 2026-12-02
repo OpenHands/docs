@@ -1,12 +1,11 @@
 ---
 title: DNS and TLS
-description: Automate DNS records and TLS certificates with external-dns and cert-manager
+description: Set up wildcard DNS records and TLS certificates with cert-manager
 icon: lock
 ---
 
-For subdomain routing, point a wildcard DNS record at your ingress load balancer and serve a
-wildcard TLS certificate. Use **cert-manager** to issue and renew the certificate with DNS-01.
-If you use **ExternalDNS**, limit it to resources that need DNS records of their own.
+We recommend a wildcard DNS record and a wildcard TLS certificate for the OpenHands hostnames.
+Use **cert-manager** to issue and renew the certificate with the DNS-01 challenge.
 
 ## Hostnames
 
@@ -18,29 +17,21 @@ OpenHands serves these hostnames, using `openhands.example.com` as the base doma
 | `app.openhands.example.com` | Application |
 | `auth.openhands.example.com` | Login (Keycloak) |
 | `runtime-api.openhands.example.com` | Runtime API |
-| `<id>-runtime.openhands.example.com` and other flat runtime hostnames | Per-session sandboxes and their exposed ports |
+| `<id>-runtime.openhands.example.com` and other per-sandbox hostnames | Sandboxes and their exposed ports |
 
-Create a DNS record for `*.openhands.example.com` that points to your ingress load balancer.
-Use a CNAME for a load balancer hostname, a provider-supported alias, or an A record for a
-load balancer IPv4 address. Keep any existing explicit records for stable hosts pointed at the
-correct load balancer, because an exact DNS name takes precedence over the wildcard.
+Every hostname sits one label below the base domain, so a DNS record and a certificate for
+`*.openhands.example.com` cover them all. Point the wildcard record at your ingress load balancer,
+for example with a CNAME to the load balancer's hostname or a cloud DNS alias. If you already have
+records for the `app`, `auth`, or `runtime-api` hostnames, point them at the same load balancer.
 
-The certificate for `*.openhands.example.com` covers hostnames one label below the base domain,
-including the stable hosts above and the flat sandbox hostnames. Add certificate coverage and DNS
-for any separately configured base-domain or nested hostnames. Keep the per-sandbox Ingresses
-and their host rules so the ingress controller can route requests to each sandbox.
+If you configure a hostname outside this pattern, such as the base domain itself, add a DNS record
+and a certificate name for it.
 
 ## ExternalDNS
 
-If you already use ExternalDNS for stable hosts, keep their publishing configuration and TXT
-ownership settings. The Ingress source can derive names from routing rules and TLS hosts as well as
-hostname annotations. For subdomain routing, provision wildcard DNS and TLS, then configure the
-sandbox exclusion before starting sandboxes.
-
-- Install it from its [Helm chart](https://kubernetes-sigs.github.io/external-dns/).
-- Set `provider` to your DNS provider and grant it access to your zone (the access mechanism is
-  provider-specific).
-- For a new ExternalDNS installation that manages stable records, use settings like these:
+The wildcard record covers every OpenHands hostname, so you don't need ExternalDNS. If you run
+[ExternalDNS](https://kubernetes-sigs.github.io/external-dns/) in the cluster, we recommend these
+settings:
 
 ```yaml
 provider:
@@ -52,26 +43,27 @@ domainFilters:
   - openhands.example.com     # only manage names under your base domain
 ```
 
-### Exclude resources by sandbox label
+Then exclude the sandbox resources from ExternalDNS before you start any sandboxes. We recommend
+excluding them by label. If that doesn't fit your cluster, exclude them by annotation instead.
 
-When ExternalDNS watches Ingresses and Services and only sandbox resources carry the
-`runtime_id` label among those sources, add this to the **ExternalDNS** Helm values:
+### Exclude sandbox resources by label
+
+Add this to your ExternalDNS Helm values:
 
 ```yaml
 labelFilter: "!runtime_id"
 ```
 
-Check the label with `kubectl get ingress,service -A -l runtime_id` and inspect the resources
-ExternalDNS watches. This selector skips labeled Ingresses and Services. Keep any existing label
-selector requirements by adding `!runtime_id` as a comma-separated requirement. If the filter
-would also skip resources that need their own DNS records, use the annotation below.
+If your values already set `labelFilter`, add `!runtime_id` to it as a comma-separated requirement.
 
-### Exclude individual sandbox Ingresses
+Run `kubectl get ingress,service -A -l runtime_id` and check that the output lists only sandbox
+resources. If other resources that need DNS records have the `runtime_id` label, exclude the
+sandboxes by annotation instead.
 
-Set the following **OpenHands** Helm values for subdomain routing with generated Kubernetes
-Ingresses. The Runtime API copies these annotations onto new sandbox Ingresses. Keep your existing
-ingress class and TLS configuration. This example uses Traefik with a default wildcard certificate
-and removes the base template's NGINX redirect and per-Ingress issuer annotations.
+### Exclude sandbox Ingresses by annotation
+
+Add these annotations to your **OpenHands** Helm values. The example uses Traefik with a default
+wildcard certificate. Set `kubernetes.io/ingress.class` to your ingress class.
 
 ```yaml
 runtime-api:
@@ -80,18 +72,17 @@ runtime-api:
     metadata:
       annotations:
         kubernetes.io/ingress.class: traefik
-        nginx.ingress.kubernetes.io/ssl-redirect: null
-        cert-manager.io/cluster-issuer: null
+        nginx.ingress.kubernetes.io/ssl-redirect: null  # remove the default NGINX redirect
+        cert-manager.io/cluster-issuer: null            # remove the default per-Ingress issuer
         external-dns.kubernetes.io/controller: "ignore"
 ```
 
-Use the [annotation prefix configured in ExternalDNS](https://kubernetes-sigs.github.io/external-dns/latest/docs/annotations/annotations/#annotation-prefix).
-The default before v0.22.0 was `external-dns.alpha.kubernetes.io/`. The
-[`controller` annotation](https://kubernetes-sigs.github.io/external-dns/latest/docs/annotations/annotations/#external-dnskubernetesio-controller)
-causes the Ingress source to skip the resource when its value differs from `dns-controller`.
-Check that every ExternalDNS instance watching sandbox Ingresses honors the exclusion and that
-other enabled sources leave sandbox names unpublished. For an existing installation, inspect
-already-created Ingresses and confirm their exclusion before cleaning up records.
+If your ExternalDNS uses a different
+[annotation prefix](https://kubernetes-sigs.github.io/external-dns/latest/docs/annotations/annotations/#annotation-prefix),
+such as `external-dns.alpha.kubernetes.io/`, use that prefix instead.
+
+The annotation applies to sandbox Ingresses created after you upgrade. Sandboxes that are already
+running keep their existing Ingresses.
 
 ## cert-manager
 
@@ -151,8 +142,9 @@ only one that can issue **wildcard** certificates.
 
 ## Manual Setup
 
-If you provision TLS manually, obtain a certificate with a `*.openhands.example.com` SAN, load it
-into the ingress controller as a Kubernetes TLS Secret, and arrange renewal and Secret updates.
+If you don't use cert-manager, obtain a certificate with a `*.openhands.example.com` SAN and load it
+into the ingress controller as a Kubernetes TLS Secret. Renew the certificate and update the Secret
+before the certificate expires.
 
 If you can't use a wildcard certificate, obtain one with SANs for the `app`, `auth`, and
 `runtime-api` hostnames plus `runtime.openhands.example.com`, and set
@@ -161,24 +153,23 @@ If you can't use a wildcard certificate, obtain one with SANs for the `app`, `au
 
 ## Verify DNS and HTTPS
 
-1. Check DNS and trusted HTTPS for the app, login, and Runtime API hostnames. If you use cert-manager,
-   confirm that the wildcard certificate is ready and its DNS-01 solver still has zone access.
-2. Start a fresh sandbox with a newly created Ingress. Check that the Ingress has the exclusion
-   label or annotation and still has its routing rules. Verify that the sandbox hostname resolves
-   and serves trusted HTTPS, the sandbox reaches `READY`, and an agent tool call succeeds.
-3. Compare the authoritative DNS record sets before and after ExternalDNS reconciles while the
-   sandbox is running. On EKS, inspect the Route 53 hosted zone for the new sandbox hostnames and
-   any matching ExternalDNS ownership TXT records. Expect no new sandbox record sets. Confirm
-   that the wildcard and the stable service records still point to the intended load balancer.
+1. Open `https://app.openhands.example.com` and check that the browser trusts the certificate.
+2. Start a new sandbox and check that its hostname serves trusted HTTPS.
+3. If you run ExternalDNS, wait for it to sync, then check that your DNS zone has no record for the
+   new sandbox hostname.
 
 ### Clean up stale sandbox records
 
-ExternalDNS with `upsert-only` leaves existing records in place. After verification, if you need to
-remove historical records, export the current zone records for rollback and review a one-time
-deletion list. Match each hostname and its ExternalDNS ownership TXT record to a confirmed retired
-sandbox. Preserve records for active sandboxes, the wildcard, stable service records, and
-cert-manager's DNS-01 challenge records or delegations. Keep `upsert-only` in place and recheck DNS
-and HTTPS after deleting the reviewed records.
+With the `upsert-only` policy, ExternalDNS doesn't delete the sandbox records it created before you
+excluded the sandboxes. To remove them:
+
+1. Export the zone's records so you can restore them if needed.
+2. Delete the record and its ExternalDNS ownership TXT record for each sandbox that is no longer
+   running.
+3. Keep the wildcard record, the `app`, `auth`, and `runtime-api` records, and any
+   `_acme-challenge` records that cert-manager uses.
+4. Leave the ExternalDNS policy set to `upsert-only`, and repeat the checks in
+   [Verify DNS and HTTPS](#verify-dns-and-https).
 
 ## Next Steps
 
