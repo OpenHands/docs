@@ -136,6 +136,48 @@ When the parent agent calls the task tool, it provides these parameters:
 | `subagent_type` | `str` | No | Which registered agent type to use (default: `"default"`) |
 | `description` | `str` | No | Short label (3-5 words) for display and tracking |
 | `resume` | `str` | No | Task ID from a previous invocation to continue |
+| `fork` | `bool` | No | Start from the parent's completed conversation prefix using its agent and prompt-cache key (default: `False`) |
+
+## Choosing Fresh or Forked Tasks
+
+Tasks start with a fresh conversation by default. Set `fork=True` for a short
+task that can reuse facts or tool results already in the parent's history:
+
+```python icon="python"
+conversation.send_message(
+    "Use task with fork=True to summarize the files you just inspected."
+)
+conversation.run()
+```
+
+A fork copies the parent's agent and the longest history prefix with no pending
+tool actions. Actions in the current tool-call batch are excluded, including
+sibling calls, so the child does not replay them. The parent's system prompt,
+tool schema, and effective prompt-cache key are retained. Cache hits still
+depend on provider support and matching request prefixes. A larger inherited
+context can also make an unrelated task slower or distract the model; use fresh
+tasks for independent or long-running work. The inherited condenser still runs
+normally and can rewrite the prefix when it compacts the child's history.
+
+Forked tasks keep the parent's confirmation policy, security analyzer, hooks,
+resolved MCP tools, and run limits. They retain delegation tools in the schema,
+but a runtime guard prevents a forked child from starting or resuming nested
+tasks, including through workflows. If a child action needs confirmation and no
+task confirmation handler is configured, the task returns an error.
+
+`fork=True` accepts only the general-purpose type (`"general-purpose"` or its
+`"default"` alias) and copies the parent instead of loading that preset. Use a
+fresh task with a specialized type such as `"code-explorer"` when the child
+needs restricted tools. Combining a specialized type or `resume` with
+`fork=True` returns an error. Tool factories that produce a different schema
+for the child also return an error before its first LLM request.
+
+<Note>
+Forked tasks share the live workspace. A fork copies conversation history; it
+does not snapshot files or isolate concurrent file changes. If a child needs
+the result of a sibling write, complete that write in a preceding tool-call
+batch before delegating.
+</Note>
 
 ## Task Observation
 
@@ -151,6 +193,11 @@ The tool returns a `TaskObservation` containing:
 ## Resuming Tasks
 
 A key feature of TaskToolSet is the ability to resume a previously completed task. When a task finishes, its conversation is persisted to disk. Passing the `resume` parameter with the task ID reloads the full conversation history, allowing the sub-agent to continue where it left off.
+
+To resume a forked task, pass its task ID with the default `fork=False` and
+general-purpose type. The existing task keeps its original agent, cache key,
+history, and run limits. Resumption uses the current TaskManager's task IDs;
+it does not add task discovery after restarting the parent process.
 
 ```python icon="python"
 # First call — sub-agent generates a quiz question
