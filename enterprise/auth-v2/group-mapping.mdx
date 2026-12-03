@@ -11,10 +11,10 @@ organization membership in your IdP instead of adding each user by hand.
 
 ## Prerequisites
 
-- [Auth V2](/enterprise/auth-v2/overview) is enabled, and your IdP is set up as a login provider on the `Auth Providers`
-  page. See [Configure Auth Providers](/enterprise/auth-v2/configure-providers). Group mapping works with OAuth or OIDC
-  login providers, such as Okta, and with SAML providers. It doesn't apply to sign-ins through Keycloak, including the
-  V1 [SAML SSO](/enterprise/integrations/saml-sso) setup.
+- You run OpenHands Enterprise 0.113.0 or later.
+- [Auth V2](/enterprise/auth-v2/overview) is enabled, and you added your IdP directly on the `Auth Providers` page with
+  the `Okta OIDC`, `Generic OAuth / OIDC`, or `Generic SAML` preset. See
+  [Configure Auth Providers](/enterprise/auth-v2/configure-providers).
 - You are a Super Admin.
 - The organizations you want to map to exist. See
   [Manage Organizations](/enterprise/super-admin#manage-organizations).
@@ -33,14 +33,26 @@ Each mapping pairs one IdP group with one organization. OpenHands checks the map
   groups that map to the same organization joins it once.
 - **Existing memberships don't change**: If the user already belongs to the organization, OpenHands keeps their role
   and status.
-- **New users land in the organization**: A user who is still in their personal workspace switches to the first
-  organization they are added to. A user who is already working in another organization stays there.
+- **Users on their personal workspace switch to the organization**: A user whose current workspace is their personal
+  workspace switches to the first organization they are added to, in the order the mappings are listed. A user who is
+  already working in another organization stays there.
 - **Access is only added**: Removing a user from a group in your IdP doesn't remove them from the organization. To
   remove access, see [Remove Access](#remove-access).
 - **Changes apply at the next sign-in**: A user who is already signed in picks up a new group the next time they sign
-  in.
+  in, which can be up to 30 days later. To apply it right away, ask them to sign out and sign in again.
 
 OpenHands skips a mapping whose organization was deleted or suspended.
+
+Group mapping has no effect on providers that don't send a `groups` claim:
+
+- **Git providers used for sign-in**: GitHub, GitLab, Bitbucket, and other Git providers with
+  `Use as OpenHands Authentication Provider` turned on.
+- **Keycloak providers**: The `Log in with` providers and the Enterprise SSO provider (titled `Company SSO` by default)
+  that were created when you [migrated from V1](/enterprise/auth-v2/migrate-from-v1). These sign in through Keycloak,
+  which doesn't send groups. This includes the V1 [SAML SSO](/enterprise/integrations/saml-sso) setup.
+
+To use group mapping with one of these setups, add your IdP directly with the `Okta OIDC`, `Generic OAuth / OIDC`, or
+`Generic SAML` preset.
 
 ## Send Groups From Your Identity Provider
 
@@ -49,13 +61,23 @@ OpenHands skips a mapping whose organization was deleted or suspended.
     1. In the Okta Admin Console, open your OpenHands OIDC app and go to the `Sign On` tab.
     2. In `OpenID Connect ID Token`, select `Edit`.
     3. Set `Groups claim type` to `Filter`, and set the claim name to `groups`.
-    4. Choose a filter that matches the groups you want to map, for example `Starts with` `OpenHands-`, then save.
+    4. Choose a filter that matches only the groups you want to map, for example `Starts with` `OpenHands-`, then save.
+       The filter must match no more than 100 of a user's groups.
     5. In OpenHands, open the Okta provider on the `Auth Providers` page and add `groups` to `Scopes`. For example:
        `openid email offline_access groups`.
     6. Select `Save Changes`.
 
-    The `Okta OIDC` preset doesn't request the `groups` scope, so you must add it. If you use an Okta custom
-    authorization server, define the `groups` scope and a `groups` claim on that authorization server instead.
+    The `Okta OIDC` preset doesn't request the `groups` scope, so you must add it.
+
+    If you use an Okta custom authorization server instead, follow these steps in place of the steps above:
+
+    1. In OpenHands, change `Authorization URL`, `Token URL`, and `Userinfo URL` to your authorization server's
+       endpoints, for example `https://YOUR_DOMAIN.okta.com/oauth2/default/v1/authorize`. Use your authorization server
+       ID in place of `default` if you don't use the default server.
+    2. In the Okta Admin Console, open your authorization server and add a claim named `groups`. Set the token type to
+       `ID Token`, the value type to `Groups`, and a filter that matches no more than 100 of a user's groups, for example
+       `Starts with` `OpenHands-`.
+    3. Add `groups` to `Scopes` in OpenHands only if your authorization server defines a `groups` scope.
   </Tab>
 
   <Tab title="Okta SAML">
@@ -78,6 +100,12 @@ OpenHands skips a mapping whose organization was deleted or suspended.
 
 ## Add Group Mappings
 
+<Warning>
+  Map groups only on providers that you control and that serve only your own organization. OpenHands trusts the groups
+  that the provider sends, so anyone who can set group names in a shared or multi-tenant IdP could add themselves to a
+  mapped organization.
+</Warning>
+
 1. Open the Super Admin dashboard and choose `Auth Providers`.
 2. Open your login provider from the row menu.
 3. In `Group to Organization Mapping`, select `Add Mapping`.
@@ -89,7 +117,8 @@ OpenHands skips a mapping whose organization was deleted or suspended.
 delete a mapping, select `Remove` on its row and save.
 
 The `Group to Organization Mapping` section appears on SAML providers and on OAuth providers that have
-`Use as OpenHands Authentication Provider` turned on.
+`Use as OpenHands Authentication Provider` turned on. It has no effect on Git login providers or on providers that sign
+in through Keycloak. See [How Group Mapping Works](#how-group-mapping-works).
 
 ## Check the Result
 
@@ -107,6 +136,3 @@ suspended membership as it is when the user signs in again. See [Manage Users](/
 
 If you remove the membership instead, OpenHands adds the user again at their next sign-in while they are still in the
 group.
-
-Map groups only on providers that you control and that serve your own organization, because OpenHands trusts the groups
-that the provider asserts.
