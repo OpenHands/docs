@@ -206,7 +206,6 @@ Two distinct error events exist in the SDK, with different purpose and visibilit
   - An error can include the native `action_id`. Match it to `ActionEvent.id`. A provider may reuse its `tool_call_id` for two actions in the same response.
   - Historical errors may lack `action_id`. Use a legacy match only when the recorded evidence identifies one action. An ambiguous error cannot establish which action completed.
   - The SDK sets `cancelled: true` when an interrupt produces a cancellation for a tool call. Use this field to identify a cancellation after reloading the conversation. Older histories may omit it even for cancelled calls. The error message alone cannot distinguish a cancellation from a tool that raised the same text.
-  - Deploy compatible readers before a server writes the new fields. An older server reopening a volume can replace an unreadable cancellation with an error placeholder and execute its tool action again. Use the same image or a rollback image that reads both fields when resuming an existing volume. This also applies when trajectory capture is disabled.
   - Source: "agent"
   - LLM visibility: Sent as a tool message so the model can react/recover
   - Effect: Conversation continues; not a terminal state
@@ -219,6 +218,14 @@ Two distinct error events exist in the SDK, with different purpose and visibilit
   - LLM visibility: Not sent to the model
   - Effect: Run loop transitions to ERROR and run() raises ConversationRunError; surface top-level error to client applications
   - Code: https://github.com/OpenHands/software-agent-sdk/blob/main/openhands-sdk/openhands/sdk/event/conversation_error.py
+
+## Roll Out Native Tool Outcome Fields
+
+This rollout applies to persisted event logs and to Python clients that read agent-server event responses, including deployments with trajectory capture disabled.
+
+1. Upgrade conversation readers and strict Python clients to a build that accepts both `action_id` and `cancelled`. During this phase, keep every server on a version whose own tool results omit both fields. The reader-only SDK change preserves the original wire format for newly generated results. [Reader prerequisite](https://github.com/OpenHands/software-agent-sdk/pull/7296)
+2. Release the writers after every reader that can reopen or fetch those conversations is compatible. New events can carry `action_id`, `cancelled: true`, or both. A single history can contain these alongside older events. [Action ownership writer](https://github.com/OpenHands/software-agent-sdk/pull/7290), [Cancellation writer](https://github.com/OpenHands/software-agent-sdk/pull/7292), [Combined trajectory change](https://github.com/OpenHands/software-agent-sdk/pull/7071)
+3. If you roll back after either field has been written, use the reader-only build or a newer build that reads both fields. A pre-reader Python client can reject the event. A pre-reader server reopening the same volume can substitute a placeholder for the native result and dispatch the tool action again.
 
 ## See Also
 
