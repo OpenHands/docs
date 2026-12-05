@@ -63,6 +63,20 @@ needs to do.
 - Use `<Note>`, `<Warning>`, and `<Info>` sparingly. Most information belongs in the body text.
   Reserve callouts for something the reader would otherwise get wrong.
 
+## Describe Agent Canvas backend differences
+
+Start with the default behavior and keep rules that apply to every backend in that explanation.
+Specify whether the behavior applies to a local backend, OpenHands Cloud, or a self-hosted
+OpenHands Enterprise instance. If an administrator can change the behavior, name the control and link to its page under
+`enterprise/`. Verify the behavior and its conditions in the owning repository before editing.
+
+- For a short caveat, lead with the condition in the same section and say what happens on the other
+  backends.
+- For an Enterprise-only control or a feature that works substantially differently on Enterprise,
+  use a `###` subsection titled `<Feature> on OpenHands Enterprise`.
+- Use `<Tabs>` for parallel instructions that readers choose by deployment.
+- Reserve `<Note>` and `<Warning>` for cases where a reader would otherwise miss an important detail.
+
 ## Keep instructions simple
 
 - Prefer the shortest path that works. For the Docker Compose install, that is
