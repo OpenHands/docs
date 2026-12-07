@@ -1,0 +1,111 @@
+---
+title: Run with Podman
+sidebarTitle: Podman
+description: Run the Docker Compose stack with Podman instead of Docker
+icon: box
+---
+
+You can run the [Docker Compose](/enterprise/docker-compose) stack with Podman instead of Docker.
+You don't need to change `docker-compose.yml`. We recommend rootless Podman.
+
+## Prerequisites
+
+- Git
+- [Podman](https://podman.io/docs/installation)
+- Docker Compose. On Linux, [install it as a plugin](https://docs.docker.com/compose/install/linux/#install-the-plugin-manually)
+  for all users.
+- Model credentials for your chosen [model or gateway setup](/enterprise/integrations/models-and-gateways)
+
+`podman compose` uses Docker Compose to run the stack against the Podman socket. You don't need
+Docker Engine.
+
+## Install
+
+<Steps>
+  <Step title="Clone the repository">
+    ```bash
+    git clone https://github.com/OpenHands/enterprise.git
+    cd enterprise
+    ```
+  </Step>
+  <Step title="Set up Podman">
+    <Tabs>
+      <Tab title="Linux">
+        For rootless Podman, run every command as the user that will run OpenHands, not as root.
+
+        Start the Podman socket, keep the stack running across logouts and reboots, and point the
+        stack at the socket:
+
+        ```bash
+        systemctl --user enable --now podman.socket
+        systemctl --user enable podman-restart.service
+        sudo loginctl enable-linger $USER
+        echo "DOCKER_SOCKET=$XDG_RUNTIME_DIR/podman/podman.sock" >> .env
+        ```
+
+        The application uses the socket at `DOCKER_SOCKET` to start sandbox containers.
+      </Tab>
+      <Tab title="macOS">
+        Create and start a Podman machine. We recommend giving it 8 GB of memory:
+
+        ```bash
+        podman machine init --memory 8192
+        podman machine start
+        ```
+
+        To resize an existing machine, stop it and run `podman machine set --memory 8192`.
+
+        The stack finds the machine's socket at the default path, so you don't need to set
+        `DOCKER_SOCKET`.
+      </Tab>
+    </Tabs>
+  </Step>
+  <Step title="Start the stack">
+    ```bash
+    podman compose up -d
+    ```
+
+    On the first start, Podman pulls images, which can take several minutes.
+  </Step>
+  <Step title="Complete onboarding">
+    Open `http://localhost:9043` and follow the onboarding flow to create your first user and
+    configure your LLM provider.
+  </Step>
+</Steps>
+
+## Manage the Stack
+
+Follow the other Compose guides with Podman commands. Run `podman compose` wherever they use
+`docker compose`, and `podman compose up -d` wherever they use `./scripts/setup.sh`. For example,
+the [upgrade](/enterprise/docker-compose#upgrade) steps become `git pull`, `podman compose down`,
+and `podman compose up -d`.
+
+## Serve Over HTTPS
+
+The [HTTPS guide](/enterprise/docker-compose/https) serves the stack on ports 80 and 443. Rootless
+Podman on Linux can only publish ports 1024 and above by default. Allow it to publish port 80 and
+above before you start the stack:
+
+```bash
+echo "net.ipv4.ip_unprivileged_port_start=80" | sudo tee /etc/sysctl.d/90-openhands.conf
+sudo sysctl --system
+```
+
+If you use your own certificate on a host with SELinux enforcing, such as RHEL, label the `certs`
+directory so Caddy can read it:
+
+```bash
+chcon -R -t container_file_t certs
+```
+
+## Use Rootful Podman
+
+To run rootful Podman on Linux, replace the **Set up Podman** and **Start the stack** steps with
+these commands. Run every `podman compose` command with `sudo`:
+
+```bash
+sudo systemctl enable --now podman.socket
+sudo systemctl enable podman-restart.service
+echo "DOCKER_SOCKET=/run/podman/podman.sock" >> .env
+sudo podman compose up -d
+```
