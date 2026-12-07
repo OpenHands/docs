@@ -13,6 +13,9 @@ There are two install paths for OpenHands Enterprise:
 - **[VM install (Quick Start)](/enterprise/quick-start)**: Single VM deployment with all required services
 - **[Install with Helm](/enterprise/k8s-install/index)**: Install the full OpenHands Enterprise solution in a Kubernetes cluster
 
+For the services, networking, and storage in the Docker Compose stack, see
+[Docker Compose Architecture](/enterprise/docker-compose/architecture).
+
 ## How It Works
 
 A user's browser talks to the **OpenHands** application (server + frontend), which
@@ -36,13 +39,13 @@ flowchart TB
         LiteLLM["LiteLLM Proxy"]
         RuntimeAPI["Runtime API<br/><i>Sandbox pool / lifecycle</i>"]
         Runtimes["Runtimes<br/><i>Agent sandboxes,<br/>one per conversation</i>"]
-        ImageLoader["Image Loader<br/><i>DaemonSet: pre-caches<br/>the agent-server image</i>"]
         Bucket[("Conversation Bucket<br/><i>S3 / GCS / MinIO</i>")]
 
         subgraph Optional["Optional services"]
             direction LR
             Automation["Automation<br/>Service"]
             PluginDir["Plugin<br/>Directory"]
+            ImageLoader["Image Loader<br/><i>DaemonSet: pre-caches<br/>the agent-server image</i>"]
         end
 
         Browser --> OpenHands
@@ -75,9 +78,9 @@ flowchart TB
     classDef optional fill:#f3e8ff,stroke:#7c3aed,stroke-width:2px
     classDef external fill:#f5f5f5,stroke:#666,stroke-width:1px
 
-    class OpenHands,Keycloak,LiteLLM,RuntimeAPI,Runtimes,ImageLoader core
+    class OpenHands,Keycloak,LiteLLM,RuntimeAPI,Runtimes core
     class Postgres,Redis,Bucket data
-    class Automation,PluginDir optional
+    class Automation,PluginDir,ImageLoader optional
     class Browser,Webhooks,LLMs,GitProviders external
 ```
 
@@ -98,6 +101,71 @@ The core loop is:
 6. Conversation state and artifacts are persisted to PostgreSQL, Redis (cache/sessions),
    and an object store (S3/GCS/MinIO — the "conversation bucket").
 
+## Key Repos
+
+OpenHands Enterprise is assembled from a handful of repositories. Some are open source and shared with the
+community edition; others are commercially licensed and make up the enterprise-only layer.
+
+### Enterprise Application
+
+| Repo | License | What It Provides |
+|---|---|---|
+| [`OpenHands`](https://github.com/OpenHands/OpenHands) | [Open source (MIT)](https://github.com/OpenHands/OpenHands/blob/main/LICENSE) | The web UI, shared by the open source and Enterprise editions. |
+| [`software-agent-sdk`](https://github.com/OpenHands/software-agent-sdk) | [Open source (MIT)](https://github.com/OpenHands/software-agent-sdk/blob/main/LICENSE) | The Python SDK and the **agent server** that runs inside every sandbox: the agent loop, tools, conversations, and events. |
+| [`automation`](https://github.com/OpenHands/automation) | [Open source (MIT)](https://github.com/OpenHands/automation/blob/main/LICENSE) | The automation service: cron and webhook triggers, dispatch, run history. |
+| [`enterprise`](https://github.com/OpenHands/enterprise) | [Commercial](https://github.com/OpenHands/enterprise/blob/main/LICENSE) | The Enterprise Server: REST/V1 API, conversation orchestration, Git-provider and chat/ticketing integrations, org and user management, and billing. |
+| [`runtime-api`](https://github.com/OpenHands/runtime-api) | Commercial | The Runtime API: warm pool and lifecycle of sandbox pods. This is a private repository. |
+| [`OpenHands-Cloud`](https://github.com/OpenHands/OpenHands-Cloud) | [Commercial](https://github.com/OpenHands/OpenHands-Cloud/blob/main/LICENSE) | Helm charts and installer packaging used to deploy the whole stack. |
+
+### Extensions
+
+| Repo | License | What It Provides |
+|---|---|---|
+| [`extensions`](https://github.com/OpenHands/extensions) | [Open source (MIT)](https://github.com/OpenHands/extensions/blob/main/LICENSE) | The public registry of skills, plugins, and automations that agents load. |
+
+### Documentation
+
+| Repo | What It Provides |
+|---|---|
+| [`docs`](https://github.com/OpenHands/docs) | This documentation site. |
+| [`enterprise-cookbook`](https://github.com/OpenHands/enterprise-cookbook) | Code examples and tutorials for OpenHands Enterprise ([MIT](https://github.com/OpenHands/enterprise-cookbook/blob/main/LICENSE)). |
+
+### How They Fit Together
+
+```mermaid
+flowchart LR
+    Cloud["OpenHands-Cloud<br/><i>Helm charts / installer</i>"]
+    UI["OpenHands<br/><i>Web UI</i>"]
+    Ent["enterprise<br/><i>Enterprise Server</i>"]
+    RT["runtime-api<br/><i>Sandbox pool</i>"]
+    SDK["software-agent-sdk<br/><i>Agent server in each sandbox</i>"]
+    Auto["automation<br/><i>Scheduled / event-driven runs</i>"]
+    Ext["extensions<br/><i>Skills, plugins, automations</i>"]
+
+    Cloud -. deploys .-> Ent
+    Cloud -. deploys .-> RT
+    Cloud -. deploys .-> Auto
+    UI -- "served with" --> Ent
+    Ent -- "request sandbox" --> RT
+    RT -- "starts" --> SDK
+    Ent -- "conversations" --> SDK
+    Auto -- "dispatch runs" --> RT
+    Ext -. "loaded by" .-> SDK
+```
+
+- **`OpenHands-Cloud`** packages and deploys the other components onto Kubernetes (or a single VM through the
+  installer).
+- **`OpenHands`** supplies the web UI, which the Enterprise Server serves to users alongside its own API.
+- **`enterprise`** is the control plane. It authenticates users, receives webhooks, and asks **`runtime-api`**
+  for a sandbox for each conversation.
+- **`runtime-api`** keeps warm sandbox pods ready and starts them from the agent-server image built from
+  **`software-agent-sdk`**.
+- **`software-agent-sdk`** is what actually runs in each sandbox: the agent loop that calls the LLM and executes
+  tools, streaming events back to the Enterprise Server.
+- **`automation`** triggers agent runs on a schedule or from events. Each run executes in a sandbox, like an
+  interactive conversation.
+- **`extensions`** supplies the skills, plugins, and automation templates that agents and the Plugin Directory use.
+
 ## Components And Services
 
 ### Core Components
@@ -113,7 +181,6 @@ These are present in every deployment.
 | **LiteLLM Proxy** | Normalizes calls to many LLM providers (Anthropic, OpenAI, Azure, Bedrock, and more) behind one API, and centralizes per-team API key and usage management. |
 | **Runtime API** | Manages the pool of sandbox ("Runtime") pods: maintains **warm runtimes** that are ready to be claimed instantly, creates new ones on demand, and tears them down. |
 | **Runtimes (agent sandboxes)** | Isolated execution environments — one pod per active conversation — where the OpenHands agent runs. Has its own filesystem, can run shell commands, edit files, browse the web, and call back out to Git providers. |
-| **Image Loader** | A DaemonSet that pre-pulls and caches the agent-server (sandbox) image on every node in the runtime cluster, so new sandboxes start quickly. |
 | **Conversation bucket (object storage)** | Durable storage for conversation transcripts and session files: any S3-compatible store (AWS S3, MinIO, Cloudflare R2) or GCS. |
 
 ### Enterprise Supporting Services
@@ -135,6 +202,7 @@ These ship as independently toggled services alongside the core deployment:
 | **Automation service** | Runs scheduled ("cron") or event-driven ("webhook") agent jobs — for example, posting a daily report to Slack, or reviewing every pull request labeled `openhands`. Has its own API, database, and object storage for uploaded automation packages. Automation runs execute inside a Runtime sandbox, the same as interactive conversations. See [Automations](/openhands/usage/automations/overview). |
 | **Plugin Directory** | A marketplace UI and API for discovering, browsing, and reviewing agent plugins — bundles of skills, commands, and MCP configuration that can be loaded into a conversation. See [Plugin Marketplace](/enterprise/plugin-marketplace). |
 | **Device plugin** | A Kubernetes DaemonSet that exposes host devices (such as `/dev/fuse` and `/dev/kvm`) to sandbox pods as schedulable resources, without running sandboxes privileged. Only relevant when sandboxes run in the same cluster as the rest of the stack. |
+| **Image Loader** | A standalone `image-loader` Helm chart: a DaemonSet that pre-pulls the agent-server (sandbox) image onto the sandbox nodes so new sandboxes start quickly. Not installed by the `openhands` chart or the Replicated installer. |
 
 ### Integration Adapters
 
@@ -171,7 +239,7 @@ corresponding OAuth app credentials are configured. See the
 | System | Why It's Required | Notes |
 |---|---|---|
 | **Kubernetes cluster** | Every component runs as a pod, Deployment, CronJob, or DaemonSet. | A Kubernetes version [supported by Sysbox](/enterprise/k8s-install/sysbox) for the sandbox nodes; Traefik is the recommended ingress controller |
-| **At least one LLM provider** | The agent needs a model to reason and act. Anthropic, OpenAI, Azure OpenAI, AWS Bedrock, Google, or any LiteLLM-supported provider will work. | Configured as a secret consumed by the bundled LiteLLM proxy, or point at your own LiteLLM instance — see [External LLM Gateways](/enterprise/integrations/external-llm-gateways) |
+| **At least one LLM provider** | The agent needs a model to reason and act. Anthropic, OpenAI, Azure OpenAI, AWS Bedrock, Google, or any LiteLLM-supported provider will work. | See [Models and Gateways](/enterprise/integrations/models-and-gateways) for provider connections and gateway setup options. |
 | **PostgreSQL** | System of record for the app, Keycloak, LiteLLM, and Runtime API. PostgreSQL 16.4+ is required. | Bundled, or bring your own — see [External PostgreSQL](/enterprise/external-postgres) |
 | **Redis or Valkey** | Caching, rate limiting, and short-lived session data. | Bundled, or bring your own |
 | **Keycloak** | Identity and session management; brokers all sign-in flows. | Bundled; requires its own PostgreSQL database |
@@ -209,6 +277,10 @@ corresponding OAuth app credentials are configured. See the
   instead of an in-cluster database, and real S3 or GCS instead of bundled MinIO. See the
   [Sizing Guide](/enterprise/sizing-guide) for capacity planning based on peak concurrent
   sandboxes.
+
+**Sandbox network access:** Users’ browsers connect directly to authenticated sandbox
+agent-server endpoints, so these must be reachable by both browsers and the OpenHands
+backend. Internet exposure depends on your ingress and network configuration.
 
 ## Next Steps
 
