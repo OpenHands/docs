@@ -1,6 +1,7 @@
 ---
 title: Use Docker with Agent Canvas
 description: Run Agent Canvas with Docker for a sandboxed backend and mounted project workspace.
+icon: docker
 ---
 
 Use Docker when you want the Agent Canvas distribution and its backend services to run in a container rather than directly on your host. The official image packages the Canvas client, Agent Server, Automation Server, and ingress in one container. Agent Server and its tools can access only the project directories and other resources you expose to the container.
@@ -12,27 +13,27 @@ Use Docker when you want the Agent Canvas distribution and its backend services 
 
 ## Run the Official Image
 
-Mount a persistence directory for settings, secrets, and conversation history, and a projects directory for workspace access.
+Mount a named volume for settings, secrets, and conversation history, and a projects directory for workspace access. On Linux, a named volume avoids the `unable to open database file` error caused by binding a host-owned `~/.openhands` directory. See [Install Agent Canvas](/openhands/usage/agent-canvas/setup#install-and-run) to move existing settings into the volume.
 
 <Tabs>
   <Tab title="macOS / Linux">
     ```bash
-    mkdir -p ~/projects ~/.openhands
+    mkdir -p ~/projects
 
     docker run -it --rm \
-      -p 8000:8000 \
-      -v ~/.openhands:/home/openhands/.openhands \
+      -p 127.0.0.1:8000:8000 \
+      -v openhands-data:/home/openhands/.openhands \
       -v ~/projects:/projects \
       ghcr.io/openhands/agent-canvas:latest
     ```
   </Tab>
   <Tab title="Windows (PowerShell)">
     ```powershell
-    New-Item -ItemType Directory -Force -Path "$env:USERPROFILE\.openhands", "$env:USERPROFILE\projects" | Out-Null
+    New-Item -ItemType Directory -Force -Path "$env:USERPROFILE\projects" | Out-Null
 
     docker run -it --rm `
-      -p 8000:8000 `
-      -v "$($env:USERPROFILE)\.openhands:/home/openhands/.openhands" `
+      -p 127.0.0.1:8000:8000 `
+      -v openhands-data:/home/openhands/.openhands `
       -v "$($env:USERPROFILE)\projects:/projects" `
       ghcr.io/openhands/agent-canvas:latest
     ```
@@ -52,7 +53,7 @@ Configuration is passed via `-e` flags on `docker run`:
 | Variable | Purpose |
 |----------|---------|
 | `PORT` | Ingress port inside the container (default `8000`). Map it with `-p <host>:<PORT>`. |
-| `LOCAL_BACKEND_API_KEY` | API key for the Agent Canvas backend API. If not set, a key is generated and saved to `~/.openhands/agent-canvas/api-key.txt` in the mounted persistence directory. |
+| `LOCAL_BACKEND_API_KEY` | API key for the Agent Canvas backend API. If not set, a key is generated and saved to `/home/openhands/.openhands/agent-canvas/api-key.txt` inside the container. |
 | `OH_SECRET_KEY` | Secret used to protect stored settings and secrets. |
 | `AGENT_CANVAS_DISABLE_TELEMETRY` | Set to `1` or `true` to disable Agent Canvas product telemetry. |
 | `LMNR_PROJECT_API_KEY` | Enables SDK tracing to Laminar. See [Enable SDK Tracing](#enable-sdk-tracing). |
@@ -63,7 +64,7 @@ Configuration is passed via `-e` flags on `docker run`:
 You can also pass `--disable-telemetry` to the Agent Canvas runtime. Use the environment variable for deployment configuration because older images ignore an unknown environment variable but reject an unknown runtime flag. Product telemetry is separate from the SDK tracing variables above, which send traces only to a backend you configure.
 
 <Warning>
-  The agent server can execute arbitrary shell commands inside the container. If exposing it beyond localhost, set `LOCAL_BACKEND_API_KEY` to a strong secret.
+  The agent server can execute arbitrary shell commands inside the container. The examples on this page publish the port on `127.0.0.1`, so only your machine can reach it. To reach the container from another machine, drop the `127.0.0.1:` prefix from `-p`, or replace it with a specific interface IP, and set `LOCAL_BACKEND_API_KEY` to a strong secret.
 </Warning>
 
 ## Let the Agent Use Docker
@@ -82,8 +83,8 @@ To enable it, start the container with `--privileged`:
 ```bash
 docker run -it --rm \
   --privileged \
-  -p 8000:8000 \
-  -v ~/.openhands:/home/openhands/.openhands \
+  -p 127.0.0.1:8000:8000 \
+  -v openhands-data:/home/openhands/.openhands \
   -v ~/projects:/projects \
   ghcr.io/openhands/agent-canvas:latest
 ```
@@ -119,12 +120,12 @@ The container runs the OpenHands Agent Server, which uses the OpenHands SDK. The
 ### Laminar example
 
 ```bash icon="terminal" wrap
-mkdir -p ~/projects ~/.openhands
+mkdir -p ~/projects
 
 docker run -it --rm \
-  -p 8000:8000 \
+  -p 127.0.0.1:8000:8000 \
   -e LMNR_PROJECT_API_KEY="your-laminar-api-key" \
-  -v ~/.openhands:/home/openhands/.openhands \
+  -v openhands-data:/home/openhands/.openhands \
   -v ~/projects:/projects \
   ghcr.io/openhands/agent-canvas:latest
 ```
@@ -134,14 +135,14 @@ docker run -it --rm \
 If your collector runs on the host, `localhost` inside the container refers to the container itself. Use `host.docker.internal`; on Linux, also add the host gateway alias as shown:
 
 ```bash icon="terminal" wrap
-mkdir -p ~/projects ~/.openhands
+mkdir -p ~/projects
 
 docker run -it --rm \
   --add-host=host.docker.internal:host-gateway \
-  -p 8000:8000 \
+  -p 127.0.0.1:8000:8000 \
   -e OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="http://host.docker.internal:4317" \
   -e OTEL_EXPORTER_OTLP_TRACES_PROTOCOL="grpc" \
-  -v ~/.openhands:/home/openhands/.openhands \
+  -v openhands-data:/home/openhands/.openhands \
   -v ~/projects:/projects \
   ghcr.io/openhands/agent-canvas:latest
 ```
@@ -163,8 +164,9 @@ It also does not expose a Prometheus `/metrics` endpoint. The SDK exporter sends
 The backend API is separate from tracing and uses the same `LOCAL_BACKEND_API_KEY` as the UI. You can use it to inspect conversations stored in the Docker backend, including one that does not appear in the left panel.
 
 ```bash icon="terminal" wrap
-# Use the value you passed as LOCAL_BACKEND_API_KEY, or the generated key.
-export LOCAL_BACKEND_API_KEY="$(cat ~/.openhands/agent-canvas/api-key.txt)"
+# For a generated key, replace CONTAINER with the running container name or ID.
+# If you supplied LOCAL_BACKEND_API_KEY, keep that value instead.
+export LOCAL_BACKEND_API_KEY="$(docker exec CONTAINER cat /home/openhands/.openhands/agent-canvas/api-key.txt)"
 
 curl -sS \
   -H "X-Session-API-Key: $LOCAL_BACKEND_API_KEY" \
@@ -195,7 +197,7 @@ Then add the Docker backend:
 2. Fill in:
    - **Name** — e.g. `docker-backend`
    - **Host / Base URL** — `http://localhost:8000`
-   - **API Key** — the `LOCAL_BACKEND_API_KEY` value, or the generated key in `~/.openhands/agent-canvas/api-key.txt`
+   - **API Key** — the `LOCAL_BACKEND_API_KEY` value, or the generated key from the running container as shown above
 3. Save and select it as the active backend.
 
 ## Related Guides
