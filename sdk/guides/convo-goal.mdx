@@ -36,7 +36,7 @@ Because `run_goal` drives the conversation you pass in (it does not fork or spin
 
 ```python icon="python" focus={2,7-8,22}
 from openhands.sdk import LLM, Agent, Conversation, Tool
-from openhands.sdk.conversation.goal import run_goal
+from openhands.sdk.conversation.goal import GoalOutcome, run_goal
 from openhands.tools.file_editor import FileEditorTool
 from openhands.tools.terminal import TerminalTool
 
@@ -58,8 +58,9 @@ objective = (
 
 outcome = run_goal(conversation, objective, judge_llm, max_iterations=3)
 
-print(f"Goal {outcome.status} after {outcome.iterations} audit round(s).")
-print(f"Judge score: {outcome.verdict.score:.2f}")
+if isinstance(outcome, GoalOutcome):
+    print(f"Goal {outcome.status} after {outcome.iterations} audit round(s).")
+    print(f"Judge score: {outcome.verdict.score:.2f}")
 ```
 
 <Note>
@@ -68,7 +69,7 @@ Use a **separate `LLM` instance** (distinct `usage_id`) for the judge, even if y
 
 ## Understanding the Result
 
-`run_goal` returns a `GoalOutcome` that reports whether the loop ended cleanly or was capped, plus the judge's final verdict.
+When the judge completes an audit and the loop ends, `run_goal` returns a `GoalOutcome` with the final verdict.
 
 | Field | Type | Description |
 |---|---|---|
@@ -85,6 +86,8 @@ The `GoalVerdict` is what the judge LLM produces every round:
 | `missing` | `str` | Concise description of what remains, or empty if complete. |
 
 The `missing` field is what the loop feeds back to the agent in the next follow-up turn, so the agent knows exactly which requirements still need verifiable evidence.
+
+If a tool batch needs approval, `run_goal` returns `GoalWaitingForConfirmation`. Its `iterations` field counts completed audits and can be zero. The pending batch stays available for the user to approve or reject. Resolve it through the [conversation's confirmation flow](/sdk/guides/security), then call `run_goal` again. Each call starts a fresh audit budget.
 
 ## Parameters
 
@@ -125,6 +128,8 @@ outcome = run_goal(conversation, objective, judge_llm, max_iterations=5)
 ### `GoalController`
 
 `GoalController` owns the continue-vs-stop decision logic and the iteration cap. It does **no conversation transport I/O** — the driver owns sending messages and running the agent — but it *does* own the judge call: `on_run_finished()` synchronously invokes the judge LLM, so treat that call as blocking.
+
+The example below assumes tool calls can execute without confirmation. If you use a confirmation policy, check `conversation.state.execution_status` before starting and after each run. On `WAITING_FOR_CONFIRMATION`, return control to the user before invoking the judge or continuing the conversation.
 
 ```python icon="python"
 from openhands.sdk.conversation.goal import GoalController, GoalDone
