@@ -153,15 +153,20 @@ The architecture makes remote execution seamless:
 
 Switching from local to remote is just a matter of swapping the workspace class—no code rewrites needed.
 
-## User Message Pickup Hooks
+## User Message Pickup Signals
 
-To enable a pickup hook, set `OH_TURN_PICKUP_SOCKET` on the agent server to the path of a Unix socket provided by the host. The SDK calls the hook when the agent begins processing one or more user messages. The hook is disabled by default. It runs for user conversations, including forks. Internal tool delegates and agent hooks skip it.
+A host can ask the agent server to signal when the agent starts reading user messages and when a run ends. Set `OH_TURN_PICKUP_SOCKET` on the agent server to the path of a Unix socket provided by the host. Signals are off by default. Task sub-agents and hook conversations never send them.
 
-The hook runs in the background. The agent continues processing messages and running tools while the hook request is pending. Set `OH_TURN_PICKUP_TIMEOUT` in seconds to shorten the default request timeout of 2 seconds.
+Each signal is one JSON line on its own connection:
 
-Use `message_ids` in a `TurnPickupEvent` to identify the messages processed at that pickup. The event also records the `pickup_id`, the pickup time in `pickup_realtime_ns`, and the hook outcome. The hook can include additional details in `receipt`.
+```json
+{"op": "turn_pickup", "conversation_id": "...", "pickup_id": "...", "message_ids": ["..."], "pickup_realtime_ns": 1765000000000000000}
+{"op": "turn_finished", "conversation_id": "..."}
+```
 
-Read pickup outcomes by polling conversation history with a `TurnPickupEvent` kind filter. Start a fresh filtered search to discover a receipt that arrived after you paged past its pickup. Pickup outcomes are stored separately and do not appear in the live event stream.
+The server sends `turn_pickup` when the agent starts reading new user messages, with the IDs of the messages it is about to read. Each message is reported once, so a message sent while the agent is busy is reported when the agent reads it. The server sends `turn_finished` when a run ends.
+
+A background thread writes each line and closes the connection. The agent never waits for the host. The server reads no reply and drops a signal it cannot deliver. Signals are not added to conversation history, so the host keeps its own record, for example keyed by `message_ids`.
 
 ## Next Steps
 
