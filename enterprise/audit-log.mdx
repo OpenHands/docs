@@ -1,0 +1,164 @@
+---
+title: Audit Log (Beta)
+sidebarTitle: Audit Log
+description: See who changed what in an OpenHands Enterprise organization, when, and from where.
+icon: scroll
+---
+
+<Warning>
+  The Audit Log is a Beta feature, and its page is off by default. A Super Admin turns it on from
+  `Super Admin Dashboard > Instance Settings`. See [Turn On the Audit Log](#turn-on-the-audit-log).
+  This page describes OpenHands Enterprise 0.129.0 and later.
+</Warning>
+
+Use the Audit Log to see who changed what in an organization, when, and from where. Each recorded
+change is one event. It names the person who made the change, their role, the item they changed,
+and the address the request came from. Admins and Owners read the events on `Settings > Audit Log`.
+
+The Audit Log records changes to [organization secrets](/enterprise/secrets-management) and to the
+proxy allowlist. See [Recorded Events](#recorded-events).
+
+## Turn On the Audit Log
+
+1. As a Super Admin, open `Super Admin Dashboard > Instance Settings`.
+2. Turn on `Enable Audit Log (beta)`.
+
+The switch controls the `Audit Log` page and its API. OpenHands records events whether or not the
+switch is on, so the page also shows changes made before you turned it on.
+
+## Who Can See the Audit Log
+
+| Action | Member | Admin or Owner |
+| --- | :---: | :---: |
+| Open `Settings > Audit Log` | No | Yes |
+| Read events through the API | No | Yes |
+
+Each organization has its own Audit Log. Admins and Owners see only the events of the organization
+they have selected.
+
+The Super Admin role does not give access to an organization's Audit Log. A Super Admin sees it in
+the organizations where they are an Admin or Owner. Personal workspaces do not list `Audit Log`.
+
+## View the Audit Log
+
+1. Select the organization.
+2. As an Admin or Owner, open `Settings > Audit Log`.
+
+The page lists the newest events first. Select `Load more` to see the next 50 events.
+
+| Column | Shows |
+| --- | --- |
+| `Time` | When the change was made, in your browser's time zone. |
+| `Actor` | The email address of the person who made the change, and their role in the organization at that time. |
+| `Action` | What happened, such as `Updated org secret`, with a summary of what changed. |
+| `Target` | The item that was changed, such as the secret's name. |
+| `IP address` | The address the request came from. |
+
+Depending on how your installation forwards client addresses, `IP address` can show your ingress or
+load balancer instead of the person's own address.
+
+OpenHands keeps events indefinitely. You cannot edit or delete them from OpenHands, and an event
+keeps the actor's email address and IP address after that user is deleted.
+
+## Recorded Events
+
+The Audit Log records the changes in this section, and only when the change succeeds. It does not
+record other changes, such as changes to personal secrets or MCP servers.
+
+### Organization Secrets
+
+| Action | Recorded when | Summary |
+| --- | --- | --- |
+| `Created org secret` | An Admin or Owner creates an organization secret. | None. |
+| `Updated org secret` | The secret's name or description changes. | `name: OLD_NAME → NEW_NAME` for a rename, and `description changed` for a new description. |
+| `Replaced org secret value` | The secret's value is replaced. | `value_version` with the old and new version IDs. |
+| `Deleted org secret` | The secret is deleted. | None. |
+
+`Target` is the secret's name. After a rename, it is the new name.
+
+The Audit Log never records a secret's value or the text of its description. It does not record
+changes to how a secret is delivered, such as the `Deliver through the secret proxy` setting.
+
+### Proxy Allowlist
+
+OpenHands records an event when a Super Admin adds, edits, or removes an approved URL on
+`Super Admin Dashboard > Proxy allowlist`. The event goes to the Audit Log of the organization that
+the Super Admin has selected at the time, and only that organization's Admins and Owners see it.
+
+The page shows these events under their action names:
+
+| Action | Recorded when |
+| --- | --- |
+| `instance.proxy_allowlist.created` | An approved URL is added. |
+| `instance.proxy_allowlist.updated` | An approved URL is edited. |
+| `instance.proxy_allowlist.deleted` | An approved URL is removed. |
+
+`Target` is the approved URL. The summary lists each changed setting with its old and new value.
+
+## Read Events Through the API
+
+Use the API to read an organization's events from a script.
+
+Authenticate with an OpenHands API key for an Admin or Owner in the organization. If the key is
+organization-bound, its organization must match `ORG_ID`. Set `OH_BASE_URL`, `ORG_ID`, and
+`OH_API_KEY` for your deployment:
+
+```bash
+curl --fail --silent --show-error \
+  "$OH_BASE_URL/api/organizations/$ORG_ID/audit-events?limit=100" \
+  -H "Authorization: Bearer $OH_API_KEY"
+```
+
+The response lists the newest events first:
+
+```json
+{
+  "items": [
+    {
+      "event_id": "5c0e7c1e-6f0a-4f0e-9a39-2f1d6c1b8a44",
+      "occurred_at": "2026-12-08T16:48:12.345678Z",
+      "action": "org.secret.updated",
+      "category": "secret",
+      "outcome": "success",
+      "actor_type": "user",
+      "actor_user_id": "0b6f1f5e-2a43-4c0c-8f8e-7d5b9a1c2e30",
+      "actor_email": "admin@example.com",
+      "actor_role": "admin",
+      "auth_method": "session",
+      "target_type": "org_secret",
+      "target_id": "TEAM_DEPLOY_TOKEN",
+      "target_name": "TEAM_DEPLOY_TOKEN",
+      "changes": [
+        {
+          "field": "name",
+          "old": "TEAM_SERVICE_TOKEN",
+          "new": "TEAM_DEPLOY_TOKEN"
+        },
+        { "field": "description" }
+      ],
+      "metadata": {},
+      "ip": "203.0.113.24",
+      "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+      "source": "app"
+    }
+  ],
+  "next_page_id": "1042"
+}
+```
+
+- **`limit`**: Set it to a number from 1 to 100. The default is 50.
+- **`page_id`**: To read the next page, send the request again with `page_id` set to the returned
+  `next_page_id`. On the last page, `next_page_id` is `null`.
+- **`action`**: The secret actions are `org.secret.created`, `org.secret.updated`,
+  `org.secret.value_replaced`, and `org.secret.deleted`. The proxy allowlist actions are listed in
+  [Proxy Allowlist](#proxy-allowlist).
+- **`auth_method`**: The value is `session` for a change made in the browser and `api_key` for a
+  change made with an API key. For an API key, `metadata` holds its `api_key_id` and `api_key_name`.
+
+The API returns `403` while the Audit Log is turned off.
+
+## Related Pages
+
+- [Secrets Management](/enterprise/secrets-management)
+- [Super Admin Dashboard](/enterprise/super-admin#instance-settings)
+- [Roles and Permissions](/openhands/usage/cloud/organizations/roles-permissions)
