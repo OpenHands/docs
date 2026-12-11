@@ -10,17 +10,63 @@ should function. See [Skills Overview](/overview/skills) for more information.
 
 
 ## Setup Script
-You can add a `.openhands/setup.sh` file, which will run every time OpenHands begins working with your repository.
-This is an ideal location for installing dependencies, setting environment variables, and performing other setup tasks.
 
-For example:
+Use `.openhands/setup.sh` at the root of your repository to install dependencies or prepare files in the sandbox. Commit the
+script to the branch that OpenHands checks out.
+
+Enterprise runs repository setup during conversation startup, including conversations started by automations. Enterprise
+1.110.0 can skip setup with a `source: not found` error and continue starting the conversation. Standalone Agent Canvas
+uses Agent Server directly and requires you to run the script explicitly. If you use Canvas to start a conversation through
+an Enterprise backend, Enterprise handles setup. See the [Enterprise setup issue](https://github.com/OpenHands/enterprise/issues/41)
+and the [standalone Canvas setup request](https://github.com/OpenHands/OpenHands/issues/18692).
+
+### Run Setup Explicitly
+
+On an affected Enterprise release, tell the automation to run this command from the repository root before it works on
+the issue and to stop and report any setup failure.
+
 ```bash
-#!/bin/bash
-export MY_ENV_VAR="my value"
-sudo apt-get update
-sudo apt-get install -y lsof
-cd frontend && npm install ; cd ..
+bash .openhands/setup.sh
 ```
+
+Use the same command in standalone Agent Canvas. If your workflow clones the repository after the conversation starts,
+run the command from the new checkout.
+
+### Install Private npm Dependencies from AWS CodeArtifact
+
+Give the sandbox Bash, AWS CLI, npm, and AWS credentials that can get an authorization token and read the CodeArtifact
+repository. Set `AWS_DEFAULT_REGION`, `CODEARTIFACT_DOMAIN`, and `CODEARTIFACT_REPOSITORY` in the sandbox environment.
+Provide a `package-lock.json` that can resolve your private dependencies from the repository.
+
+Use the following `.openhands/setup.sh` to fetch a short-lived token and run `npm ci` in the same script. For a domain
+owned by a different AWS account, add `--domain-owner` with the owner's account ID to both AWS CLI commands. See the
+[AWS CodeArtifact npm guide](https://docs.aws.amazon.com/codeartifact/latest/ug/npm-auth.html) for registry and permissions setup.
+
+```bash .openhands/setup.sh
+#!/usr/bin/env bash
+set -euo pipefail
+
+: "${CODEARTIFACT_DOMAIN:?Set your CodeArtifact domain}"
+: "${CODEARTIFACT_REPOSITORY:?Set your CodeArtifact repository}"
+
+CODEARTIFACT_AUTH_TOKEN="$(aws codeartifact get-authorization-token \
+  --domain "$CODEARTIFACT_DOMAIN" --duration-seconds 900 \
+  --query authorizationToken --output text)"
+export CODEARTIFACT_AUTH_TOKEN
+
+registry="$(aws codeartifact get-repository-endpoint \
+  --domain "$CODEARTIFACT_DOMAIN" --repository "$CODEARTIFACT_REPOSITORY" \
+  --format npm --query repositoryEndpoint --output text)"
+
+npmrc="$(mktemp)"
+trap 'rm -f "$npmrc"' EXIT
+printf '//%s:_authToken=${CODEARTIFACT_AUTH_TOKEN}\n' "${registry#https://}" > "$npmrc"
+npm ci --registry "$registry" --userconfig "$npmrc" --no-audit --no-fund
+```
+
+Check that the expected dependency is available in a fresh automation run. Files and installed dependencies stay in the
+sandbox. The exported token is available to `npm ci` while the script runs. For later commands that need registry access,
+fetch a fresh token in the same script that runs the command.
 
 ## Hooks
 
