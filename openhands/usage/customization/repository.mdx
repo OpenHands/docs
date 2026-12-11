@@ -12,7 +12,10 @@ should function. See [Skills Overview](/overview/skills) for more information.
 ## Setup Script
 
 Add `.openhands/setup.sh` to the root of your repository and commit it to the branch OpenHands checks out. Use the script
-to install dependencies or prepare files in the workspace.
+to install dependencies or prepare files. Those changes stay in the workspace after setup finishes.
+
+Environment variables exported by the script are available only to commands it starts. If an install command needs a
+variable, set it and run the install in the same script.
 
 ### Standalone Agent Canvas
 
@@ -34,41 +37,20 @@ can still start even though the script never ran.
 To work around this, run `bash .openhands/setup.sh` from the repository root. For an automation, tell the agent to run
 it as its first command and stop if setup fails.
 
-### Install Private npm Dependencies from AWS CodeArtifact
+### Install Dependencies
 
-Give the sandbox Bash, AWS CLI, npm, and AWS credentials that can get an authorization token and read the CodeArtifact
-repository. Set `AWS_DEFAULT_REGION`, `CODEARTIFACT_DOMAIN`, and `CODEARTIFACT_REPOSITORY` in the sandbox environment.
-Provide a `package-lock.json` that can resolve your private dependencies from the repository.
-
-Use the following `.openhands/setup.sh` to fetch a short-lived token and run `npm ci` in the same script. For a domain
-owned by a different AWS account, add `--domain-owner` with the owner's account ID to both AWS CLI commands. See the
-[AWS CodeArtifact npm guide](https://docs.aws.amazon.com/codeartifact/latest/ug/npm-auth.html) for registry and permissions setup.
+On a Debian or Ubuntu workspace with npm and permission to install system packages, this script installs `lsof` and
+the frontend dependencies:
 
 ```bash .openhands/setup.sh
 #!/usr/bin/env bash
-set -euo pipefail
+set -e
 
-: "${CODEARTIFACT_DOMAIN:?Set your CodeArtifact domain}"
-: "${CODEARTIFACT_REPOSITORY:?Set your CodeArtifact repository}"
-
-CODEARTIFACT_AUTH_TOKEN="$(aws codeartifact get-authorization-token \
-  --domain "$CODEARTIFACT_DOMAIN" --duration-seconds 900 \
-  --query authorizationToken --output text)"
-export CODEARTIFACT_AUTH_TOKEN
-
-registry="$(aws codeartifact get-repository-endpoint \
-  --domain "$CODEARTIFACT_DOMAIN" --repository "$CODEARTIFACT_REPOSITORY" \
-  --format npm --query repositoryEndpoint --output text)"
-
-npmrc="$(mktemp)"
-trap 'rm -f "$npmrc"' EXIT
-printf '//%s:_authToken=${CODEARTIFACT_AUTH_TOKEN}\n' "${registry#https://}" > "$npmrc"
-npm ci --registry "$registry" --userconfig "$npmrc" --no-audit --no-fund
+sudo apt-get update
+sudo apt-get install -y lsof
+cd frontend
+npm install
 ```
-
-Check that the expected dependency is available in a fresh automation run. Files and installed dependencies stay in the
-sandbox. The exported token is available to `npm ci` while the script runs. For later commands that need registry access,
-fetch a fresh token in the same script that runs the command.
 
 ## Hooks
 
