@@ -1,0 +1,38 @@
+---
+title: Prepare a Sandbox for an Automation
+sidebarTitle: Prepare a Sandbox
+description: Choose how to install tools and restore dependencies for an OpenHands Enterprise automation.
+icon: box
+---
+
+An automation may need tools such as AWS CLI, a specific Java or Node.js version, or access to a private package registry. OpenHands gives you several ways to make those tools available. Start with the stock sandbox for simple, repo-specific setup. If setup must succeed before the agent starts, use a custom automation entrypoint. Consider a prebuilt image when several automations install the same tools or need a pinned toolchain.
+
+## 1. Stock Sandbox With a Repository Setup Script
+
+**How to set it up.** Commit a Bash script at the root of the target repo as `.openhands/setup.sh`. Put the repo-specific setup there, such as installing a small helper or running the package manager from the right directory. Configure the automation to work with that repo and check the result in a fresh sandbox. [Repository setup scripts](/openhands/usage/customization/repository#setup-script)
+
+**Trade-offs.** The setup lives next to the code, so the repo team can change it in the same pull request as its dependencies. Setup runs as part of preparing the checkout, so slow installs add startup time, and the agent can still start if the script fails.
+
+## 2. Stock Sandbox With a Custom Automation Entrypoint
+
+**How to set it up.** Package your own `main.py` and register it as the automation's entrypoint. Have it check out the target repo, invoke a repo-owned setup command, and check the exit status. For example, the setup command can install AWS CLI if needed, get a short-lived CodeArtifact token, and run Maven or npm. Start the agent in the same sandbox only after the command succeeds. Report a failed run if setup fails. [Custom automation bundles](https://github.com/OpenHands/extensions/blob/main/skills/openhands-automation/references/custom-automation.md)
+
+**Trade-offs.** You can make a successful restore a condition of starting the agent while keeping the stock image. You own the entrypoint and its error handling, and each fresh sandbox repeats any tool installation and dependency restore your setup requires.
+
+## 3. Stock Image With a Sandbox Spec Startup Command
+
+**How to set it up.** On a deployment that supports startup command overrides, create a Sandbox Spec using the stock Agent Server image. Configure its command to install shared tools and then launch the normal Agent Server process. Select the spec in the automation's Agent Profile and keep checkout-specific dependency restore in the automation. [Configure a Sandbox Spec](/enterprise/sandbox-specs#create-a-sandbox-spec)
+
+**Trade-offs.** Multiple automations can share the same setup without maintaining an image build. Each new sandbox still needs the permissions and network access required by the installer. A slow install delays sandbox startup, and a failed install can keep the sandbox from becoming ready.
+
+## 4. One Custom Sandbox Image
+
+**How to set it up.** Extend the OpenHands Agent Server image with pinned versions of shared tools such as AWS CLI, a JDK, or Maven. Keep the normal Agent Server entrypoint, publish the image to a registry your deployment can reach, and configure the deployment or Sandbox Spec to use it. Restore project dependencies with short-lived credentials during the automation run. [Build a custom sandbox image](/enterprise/custom-sandbox-images/building-custom-images)
+
+**Trade-offs.** Every fresh sandbox starts with the same tools and skips installing them at startup. You take on image builds, registry access, and updates to the tooling and base image. A single image is easiest to maintain when your automations share a toolchain.
+
+## 5. Separate Sandbox Images by Stack
+
+**How to set it up.** Build a separate image for each toolchain, such as a Java image with a pinned JDK and Maven and a Node.js image with pinned Node and npm. Give each image a Sandbox Spec and configure the automation to use an Agent Profile that selects the right spec. Verify the selected image and tool versions on a fresh run. [How automations select a Sandbox Spec](/enterprise/sandbox-specs#how-users-and-automations-select-a-sandbox)
+
+**Trade-offs.** Each automation gets the tools and versions it needs, and you can update one stack independently of another. You maintain more images, specs, and profiles, and each automation needs to be assigned to the right profile.
