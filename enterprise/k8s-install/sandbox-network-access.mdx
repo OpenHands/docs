@@ -37,6 +37,86 @@ and namespace selectors. Review all policies that select sandbox pods.
 Kubernetes combines their allow rules. See
 [Kubernetes NetworkPolicy](https://kubernetes.io/docs/concepts/services-networking/network-policies/).
 
+## Assign Different Egress Policies to Sandbox Specs
+
+Use named egress groups when Sandbox Specs need different network access. This
+requires OpenHands Enterprise 1.109.0 or later and Runtime API 0.21.0 or later
+on Kubernetes. Runtime API labels the sandbox pods. Your network administrator
+defines the Kubernetes policies and enforces hostname allowlists in the
+firewall or forward proxy.
+
+1. Choose a group name and allowed destinations for each workflow. For example,
+   use `git` for `git.example.test` and `packages` for
+   `packages.example.test`. If you use a proxy, give each group a listener
+   that enforces its own allowlist.
+2. Add the group names to your Helm values and apply the updated values. Use
+   comma-separated Kubernetes DNS labels. Add names to the same list as you
+   create more groups.
+
+   ```yaml
+   runtime-api:
+     env:
+       SANDBOX_EGRESS_GROUPS: "git,packages"
+   ```
+
+3. Apply a policy in the namespace where Runtime API creates sandbox pods.
+   Select `sandbox.openhands.dev/egress-group` and allow the group's destinations.
+   This example allows `git` sandboxes in `openhands-sandboxes` to reach the
+   `git-proxy` pods in `egress-proxies` on TCP port 3128. Replace the namespaces,
+   pod label, and port with your own. Create a corresponding policy for
+   `packages` that selects the `packages` group and allows its listener.
+
+   ```yaml
+   apiVersion: networking.k8s.io/v1
+   kind: NetworkPolicy
+   metadata:
+     name: allow-git-sandbox-proxy
+     namespace: openhands-sandboxes
+   spec:
+     podSelector:
+       matchLabels:
+         sandbox.openhands.dev/egress-group: git
+     policyTypes:
+       - Egress
+     egress:
+       - to:
+           - namespaceSelector:
+               matchLabels:
+                 kubernetes.io/metadata.name: egress-proxies
+             podSelector:
+               matchLabels:
+                 app: git-proxy
+         ports:
+           - protocol: TCP
+             port: 3128
+   ```
+
+   Keep the baseline rules for DNS and required OpenHands connections.
+   Review all matching policies for shared rules that would allow access to
+   another group's listener or to the internet directly.
+
+4. As a Super Admin, open a [Sandbox Spec](/enterprise/sandbox-specs) and select
+   its `Egress Group` under `Network`. Set `Warm instances` to `0` and leave
+   `Fuse S3 mount` disabled. If you use a forward proxy, set `HTTP_PROXY` and
+   `HTTPS_PROXY` in the spec to the group's proxy address. Add only approved
+   direct destinations to `NO_PROXY`. Save the spec and assign it to the
+   workflows that need it using an [Agent Profile](/enterprise/agent-profiles).
+5. Start a fresh sandbox for each group. Check the pod labels, then verify from
+   each sandbox that an approved hostname works, a disallowed hostname is
+   rejected, and the sandbox cannot bypass the proxy or reach the other
+   group's proxy.
+
+   ```bash
+   kubectl -n openhands-sandboxes get pods -L sandbox.openhands.dev/egress-group
+   ```
+
+Allow up to one minute for a spec change to appear in new starts. Running and
+paused sandboxes keep their original pod label. To apply a new group to an
+existing workload, stop and delete its old sandbox before starting a
+replacement. If a conversation start returns `409` because the existing
+sandbox uses a different group, start in a new sandbox or choose an Agent
+Profile whose spec uses the same group.
+
 ## Control Internet Access with a Firewall or Proxy
 
 If a workflow needs access to approved public sites, route its traffic through
