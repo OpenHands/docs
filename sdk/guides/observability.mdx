@@ -212,6 +212,46 @@ conversation = Conversation(
 
 Use stable, low-cardinality names such as `pr_review_evaluation`, `support_triage`, or `release_note_check`. Span names must be non-empty strings up to 128 characters and may contain letters, numbers, dots, underscores, colons, slashes, and hyphens.
 
+## Inspect a Trajectory Journal Offline
+
+Use `project_spans()` to inspect LLM retries and tool results after a conversation runs. It builds OpenTelemetry `ReadableSpan` objects locally without calling the model, running tools again, or sending data to a tracing backend. You can use it independently of live tracing.
+
+If you already have a journal, skip the capture step. Otherwise, set the spool directory on a local POSIX filesystem before starting your SDK application, then run and close a conversation.
+
+```bash icon="terminal" wrap
+export OPENHANDS_TRAJECTORY_SPOOL="$HOME/.openhands/trajectories"
+```
+
+Each capture has its own SQLite file under `<spool>/<conversation_id>/<capture_id>.sqlite3`. Replace `capture.sqlite3` below with the path to one file.
+
+```python icon="python"
+from pathlib import Path
+
+from openhands.sdk.trajectory.journal import iter_rows
+from openhands.sdk.trajectory.projection import project_spans
+
+for span in project_spans(iter_rows(Path("capture.sqlite3"))):
+    attrs = span.attributes or {}
+    print(span.name, attrs.get("openhands.status"), attrs.get("gen_ai.usage.cost"))
+```
+
+For example, a failed LLM call followed by a successful retry produces two spans. They share `openhands.request_id` and have distinct `openhands.attempt_id` values. Tool spans carry `openhands.action_id`. Replaying the same capture preserves the trace and span IDs. A missing cost prints as `None`. When available, `openhands.cost_source` identifies how the SDK determined the cost.
+
+<Warning>
+  Journals and span attributes can contain prompts, model responses, and tool results. Keep the spool private and review the data before sharing it.
+</Warning>
+
+### Interpret Partial Captures
+
+- A missing `capture_end` sets `openhands.capture_open` on emitted spans. An operation without an end row has status `incomplete`.
+- A missing start row sets `openhands.missing_start`. A completed LLM attempt without a response row sets `openhands.missing_response`.
+- The projector sets `openhands.missing_payload` only when it cannot find a referenced payload needed to populate a span attribute. It does not check the raw stream fragments or the original cost header.
+- Stream events report fragment count and truncation. Gap and fork rows do not produce separate spans or events.
+
+These flags preserve the recorded execution status.
+
+You can also pass a binary file opened with `open("rows.ndjson", "rb")` to `project_spans()`. Supply one ordered v1 capture per call. Nonempty input must start with a `capture_start` row containing both IDs or projection raises `ValueError`. The projector holds payloads and operation metadata in memory until it has read the capture.
+
 ## Configuration Reference
 
 ### Environment Variables
