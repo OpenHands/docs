@@ -1,0 +1,78 @@
+---
+title: Red Hat OpenShift
+sidebarTitle: OpenShift
+description: Prepare a Red Hat OpenShift cluster for an OpenHands Enterprise evaluation with Helm.
+icon: server
+---
+
+Use this guide to prepare an OpenShift cluster for an OpenHands Enterprise evaluation. The steps were tested on Red Hat OpenShift Service on AWS (ROSA) with OpenShift 4.22 and OpenHands Helm chart 0.136.0.
+
+<Note>
+  With the tested release, a complete evaluation requires a site admission policy for the sandboxes. The released Runtime API generates sandbox Pods with fixed IDs and a root workspace initializer. The Helm values below configure the application workloads and do not change those generated Pods.
+</Note>
+
+## Prepare the Cluster
+
+1. Review the [Helm prerequisites](/enterprise/k8s-install/installation#prerequisites) and get an Enterprise license. Use a cluster with an OpenShift ingress controller, a persistent storage class, and access to `oc`.
+2. Create separate application and sandbox namespaces using [Step 1 of the Helm guide](/enterprise/k8s-install/installation#step-1-create-the-namespaces-and-secrets). Use the cluster's standard container runtime for this evaluation.
+3. Choose a storage class for the sandbox PVCs and configure S3-compatible object storage for the application. On ROSA, use your cluster's EBS CSI storage class and see the [Amazon EKS object storage guide](/enterprise/k8s-install/eks#object-storage) for S3 options.
+4. Configure HTTPS for the application, login, and Runtime API endpoints using [OpenShift Routes](https://docs.redhat.com/en/documentation/openshift_container_platform/4.22/html/ingress_and_load_balancing/routes). Use a wildcard DNS record and a router certificate that covers the sandbox hostnames. With the example below, all sandbox hostnames are one label below `apps.example.com`.
+
+## Configure Helm Values
+
+Start with [Step 2 of the Helm guide](/enterprise/k8s-install/installation#step-2-configure-values). Add these OpenShift settings to your site values. Replace the example domain and storage class with yours. If you manage the application, login, and Runtime API Routes separately, disable their corresponding chart Ingresses.
+
+```yaml
+securityContext:
+  runAsUser: null
+  runAsGroup: null
+  fsGroup: null
+  supplementalGroups: [42420]
+
+agent-canvas:
+  securityContext:
+    runAsUser: null
+    runAsGroup: null
+    fsGroup: null
+    supplementalGroups: [42420]
+
+automation:
+  securityContext:
+    runAsUser: null
+    runAsGroup: null
+    fsGroup: null
+    supplementalGroups: [42420]
+
+env:
+  RUNTIME_URL_PATTERN: "https://{runtime_id}-runtime.apps.example.com"
+
+runtime-api:
+  securityContext:
+    runAsUser: null
+    runAsGroup: null
+    fsGroup: null
+    supplementalGroups: [1000]
+  env:
+    RUNTIME_CLASS: ""
+    RUNTIME_BASE_URL: runtime.apps.example.com
+    RUNTIME_URL_SEPARATOR: "-"
+    RUNTIME_DISABLE_SSL: "false"
+    STORAGE_CLASS: gp3-csi
+```
+
+Use the example security contexts to let OpenShift assign IDs to these workloads while retaining the groups used by their images. Review the security contexts for each enabled dependency and optional job against your cluster's security context constraints (SCCs). Use external services where appropriate.
+
+## Enable Sandbox Startup
+
+Work with your OpenShift administrator to configure and validate a site admission policy before starting a conversation. The ROSA evaluation used Kyverno under `restricted-v2`. Scope the policy to new sandbox Deployments and Ingresses created by the Runtime API service account in the sandbox namespace.
+
+- For sandbox Deployments, remove fixed UID, GID, and fsGroup settings from the generated Pod template. Run the workspace initializer as non-root and preserve the PVC mounts. Give the sandbox a writable home and set its shell to Bash.
+- For sandbox Ingresses, select the OpenShift ingress class. Use the router's default certificate with an [empty Ingress TLS entry](https://docs.redhat.com/en/documentation/openshift_container_platform/4.22/html/ingress_and_load_balancing/routes), or use a TLS Secret that covers the generated hostnames.
+
+Validate the policy with your administrator under `restricted-v2` before deploying it. If your cluster does not allow site admission policies, contact your OpenHands representative before planning a sandbox evaluation on this release.
+
+## Install and Verify
+
+1. Deploy with [Step 3 of the Helm guide](/enterprise/k8s-install/installation#step-3-install). Check the application and sandbox namespaces with `oc get pods` and `oc get routes`.
+2. Sign in, complete the setup wizard, and configure a model. Start a conversation and send a prompt that creates a file in the sandbox. Confirm that the sandbox starts under `restricted-v2` and the agent returns a response.
+3. [Schedule a test automation](/enterprise/k8s-install/automations) and confirm it completes without manually editing a sandbox resource.
