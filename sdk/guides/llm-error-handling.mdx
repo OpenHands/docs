@@ -11,7 +11,7 @@ This guide explains when these errors occur and shows recommended handling patte
 
 LLM providers format errors differently (status codes, messages, exception classes). The SDK maps those into stable types so client apps don’t depend on provider‑specific details. Typical benefits:
 
-- One code path to handle auth, rate limits, timeouts, service issues, and bad requests
+- One code path to handle auth, missing models, rate limits, timeouts, service issues, bad requests, and unmapped provider errors
 - Clear behavior when conversation history exceeds the context window
 - Backward compatibility when you switch providers or SDK versions
 
@@ -28,7 +28,9 @@ from openhands.sdk.llm.exceptions import (
     LLMRateLimitError,
     LLMTimeoutError,
     LLMServiceUnavailableError,
+    LLMNotFoundError,
     LLMBadRequestError,
+    LLMProviderError,
     LLMContextWindowExceedError,
 )
 
@@ -68,8 +70,16 @@ except LLMTimeoutError:
 except LLMServiceUnavailableError:
     print("Service unavailable or connectivity issue. Retry with backoff.")
 
+except LLMNotFoundError:
+    # Catch before LLMBadRequestError because LLMNotFoundError subclasses it
+    print("Model or resource not found. Check the model name and provider configuration.")
+
 except LLMBadRequestError:
     print("Bad request to provider. Validate inputs and arguments.")
+
+except LLMProviderError as e:
+    # Fallback for unrecognized provider errors; inspect e.__cause__ for server logs
+    print(f"Unexpected provider error: {e}")
 
 except LLMError as e:
     # Fallback for other SDK LLM errors (parsing/validation, etc.)
@@ -119,7 +129,9 @@ from openhands.sdk.llm.exceptions import (
     LLMRateLimitError,
     LLMTimeoutError,
     LLMServiceUnavailableError,
+    LLMNotFoundError,
     LLMBadRequestError,
+    LLMProviderError,
     LLMContextWindowExceedError,
 )
 
@@ -141,8 +153,13 @@ except LLMTimeoutError:
     print("Request timed out. Consider increasing timeout or retrying.")
 except LLMServiceUnavailableError:
     print("Service unavailable or connectivity issue. Retry with backoff.")
+except LLMNotFoundError:
+    # Catch before LLMBadRequestError because LLMNotFoundError subclasses it
+    print("Model or resource not found. Check the model name and provider configuration.")
 except LLMBadRequestError:
     print("Bad request to provider. Validate inputs and arguments.")
+except LLMProviderError as e:
+    print(f"Unexpected provider error: {e}")
 except LLMError as e:
     print(f"Unhandled LLM error: {e}")
 ```
@@ -204,6 +221,57 @@ human-readable message omits the machine code. This handling is part of the
 Earlier releases can treat these responses as temporary rate limits.
 </Note>
 
+## Provider Error Mapping and Fallback
+
+`map_provider_exception()` checks known failure conditions (such as context-window limits, malformed conversation history, authentication patterns, and content-policy blocks) first. It then maps provider not-found errors, permission denials, generic status-carrying provider API errors, and unrecognized OpenAI or LiteLLM exceptions using the rules below. Non-provider exceptions, such as `ValueError` or custom application errors, pass through unchanged.
+
+| Provider condition | SDK exception |
+|--------------------|---------------|
+| HTTP `401` or `403`, or `PermissionDeniedError` | `LLMAuthenticationError` |
+| HTTP `404`, `NotFoundError`, or `ModelNotMappedError` | `LLMNotFoundError` |
+| HTTP `408` or `504` | `LLMTimeoutError` |
+| HTTP `429` | `LLMRateLimitError` |
+| Other HTTP `4xx` responses | `LLMBadRequestError` |
+| Other HTTP `5xx` responses | `LLMServiceUnavailableError` |
+| Unrecognized provider error (no mapped HTTP `4xx` or `5xx` status) | `LLMProviderError` |
+
+### Subclass Ordering and Fallback Handling
+
+`LLMNotFoundError` subclasses `LLMBadRequestError`, so existing `except LLMBadRequestError:` handlers continue to catch it. Catch `LLMNotFoundError` before `LLMBadRequestError` when you need separate handling for missing models or endpoints.
+
+`LLMProviderError` subclasses `LLMError` and provides a stable fallback for unrecognized OpenAI or LiteLLM provider errors. Catch it before `LLMError` when you want to handle unmapped provider failures separately from response parsing or validation errors.
+
+When the SDK maps a provider error, it chains the original exception on `__cause__` via `raise ... from`. For `LLMNotFoundError`, `LLMProviderError`, HTTP `403` (`PermissionDeniedError`), and status-mapped generic provider errors, the user-facing exception message is sanitized instead of echoing raw provider payloads. Inspect `e.__cause__` in server-side logs when you need the original provider exception:
+
+```python icon="python" wrap
+import logging
+from openhands.sdk.llm.exceptions import (
+    LLMBadRequestError,
+    LLMNotFoundError,
+    LLMProviderError,
+)
+
+logger = logging.getLogger(__name__)
+
+try:
+    response = llm.completion(messages)
+except LLMNotFoundError as e:
+    # Catch before LLMBadRequestError because LLMNotFoundError subclasses it.
+    logger.warning("Provider returned not found: %r", e.__cause__)
+    print(e)
+except LLMBadRequestError as e:
+    print(e)
+except LLMProviderError as e:
+    logger.error("Unmapped provider error: %r", e.__cause__)
+    print(e)
+```
+
+### Conversation Error Events and Classification
+
+During `LocalConversation.run()` and `arun()`, any provider exception that reaches the conversation loop is normalized through `map_provider_exception()` before emitting a [`ConversationErrorEvent`](/sdk/arch/events). The event sets `code` to the SDK exception class name (such as `LLMNotFoundError` or `LLMProviderError`) and uses the normalized exception message as `detail` (for `LLMAuthenticationError`, `detail` uses `"Your LLM API key appears to be invalid or has expired."`). The call then raises `ConversationRunError` with the normalized exception chained on `__cause__`, which preserves the original provider exception on its own `__cause__`.
+
+`ConversationErrorEvent` populates `classification` through `classify_error()` (`openhands.sdk.event.error_classification`). Both `LLMNotFoundError` (`FailureKind.CONFIG`, `user_action="settings"`) and `LLMProviderError` (`FailureKind.UNKNOWN`) are classified authoritatively from `code` alone, independent of `detail` text.
+
 ## Exception reference
 
 All exceptions live under `openhands.sdk.llm.exceptions` unless noted.
@@ -211,11 +279,13 @@ All exceptions live under `openhands.sdk.llm.exceptions` unless noted.
 | Category | Error | Description |
 |--------|------|-------------|
 | **Provider / transport (provider-agnostic)** | `LLMContextWindowExceedError` | Conversation exceeds the model’s context window. Without a condenser, thrown for both Chat and Responses paths. |
-|  | `LLMAuthenticationError` | Invalid or missing credentials (401/403 patterns). |
-|  | `LLMRateLimitError` | Temporary provider rate limit or exhausted quota/budget. |
-|  | `LLMTimeoutError` | SDK or lower-level timeout while waiting for the provider. |
-|  | `LLMServiceUnavailableError` | Temporary connectivity or service outage (e.g., 5xx responses, connection issues). |
-|  | `LLMBadRequestError` | Client-side request issues (invalid parameters, malformed input). |
+|  | `LLMAuthenticationError` | Invalid or missing credentials, or denied model access (HTTP 401/403, `PermissionDeniedError`, and auth patterns). |
+|  | `LLMRateLimitError` | Temporary provider rate limit or exhausted quota/budget (HTTP 429). |
+|  | `LLMTimeoutError` | SDK or lower-level timeout while waiting for the provider (including HTTP 408 and 504). |
+|  | `LLMServiceUnavailableError` | Temporary connectivity or service outage (HTTP 5xx responses other than 504, connection issues). |
+|  | `LLMBadRequestError` | Client-side request issues (invalid parameters, malformed input, and other HTTP 4xx responses). |
+|  | `LLMNotFoundError` | Requested model or resource was not found (HTTP 404, `NotFoundError`, `ModelNotMappedError`). Subclasses `LLMBadRequestError`. |
+|  | `LLMProviderError` | Stable fallback for unrecognized provider or LiteLLM errors without a mapped HTTP `4xx` or `5xx` status. Preserves the raw exception on `__cause__`. |
 | **Response parsing / validation** | `LLMMalformedActionError` | Model returned a malformed action. |
 |  | `LLMNoActionError` | Model did not return an action when one was expected. |
 |  | `LLMResponseError` | Could not extract an action from the response. |
