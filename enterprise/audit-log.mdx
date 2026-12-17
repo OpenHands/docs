@@ -59,7 +59,7 @@ The page lists the newest events first. Select `Load more` to see the next 50 ev
 | Column | Shows |
 | --- | --- |
 | `Time` | When the change was made, in your browser's time zone. |
-| `Actor` | The email address of the person who made the change, and their role in the organization at that time. A Super Admin who has no role in the organization shows `Super Admin`. A sign-in that OpenHands refused shows `Not signed in`. |
+| `Actor` | The email address of the person who made the change, and their role in the organization at that time. A Super Admin who has no role in the organization shows `Super Admin`. A failed sign-in shows `Not signed in`. |
 | `Action` | What happened, such as `Updated org secret`, with a summary of what changed. For a sign-in, the summary names the identity provider. An attempt that did not go through has a `Denied` or `Failure` badge. |
 | `Target` | The item that was changed, such as the secret's name. |
 | `IP address` | The address the request came from. |
@@ -141,7 +141,7 @@ so `Super Admin actions` does not list earlier events.
 
 The Audit Log records the changes in this section. For organization secrets, it also records an
 attempt that did not go through. See [Denied and Failed Attempts](#denied-and-failed-attempts). It
-also records a sign-in that OpenHands refuses. See [Sign-In](#sign-in). It does not record other
+also records a failed sign-in. See [Sign-In](#sign-in). It does not record other
 changes, such as changes to personal secrets or MCP servers.
 
 ### Organization Secrets
@@ -249,7 +249,7 @@ OpenHands Enterprise server 1.114.0 and later record the events in [Budgets](#bu
 | Action | Recorded when | Summary |
 | --- | --- | --- |
 | `Signed in` | A person signs in. | The identity provider, such as `Okta`. |
-| `Failed sign-in` | OpenHands refuses a sign-in. | The identity provider and the reason, such as `Login with Password · invalid_credentials`. |
+| `Failed sign-in` | OpenHands refuses a sign-in, or a sign-in fails inside Keycloak. | The identity provider and the reason, such as `Login with Password · invalid_credentials`. |
 | `Signed out` | A person signs out of their browser session. | None. |
 | `Set password` | A person sets or changes their own password: in `Settings`, through a sign-up link, or when the first administrator account is created. | None. |
 
@@ -283,17 +283,45 @@ The summary of a `Failed sign-in` ends with the reason:
 | `git_provider_login_failed` | OpenHands could not get the person's Git provider token. |
 | A sentence | The identity provider's account is not accepted. For example, the provider does not allow new registrations. |
 
-OpenHands records only the sign-ins that reach it. It does not record:
+#### Sign-Ins That Fail Inside Keycloak
 
-- A sign-in that fails at your identity provider or on the Keycloak sign-in page, such as a wrong
-  password that is entered there.
+On an installation that uses Keycloak, a sign-in can fail before it reaches OpenHands. An example is
+a wrong password on the Keycloak sign-in page. OpenHands reads these failures from Keycloak about
+once a minute and records each one as a `Failed sign-in`. The summary names `keycloak` and
+Keycloak's own error code, such as `keycloak · invalid_user_credentials`:
+
+| Reason | Keycloak refused the sign-in because |
+| --- | --- |
+| `invalid_user_credentials` | The password is wrong. |
+| `user_not_found` | No Keycloak account has that username or email address. |
+| `user_disabled` | The account is disabled in Keycloak. |
+| Another code | Keycloak rejected the sign-in for another reason. For example, `expired_code` means the sign-in page was open for too long. |
+
+These events differ from the other sign-in events:
+
+- `IP address` is the address that Keycloak saw.
+- `Target` is the email address of the OpenHands account when Keycloak knows the account. Otherwise
+  it is the username that was typed.
+- An event shows up to a minute after the sign-in.
+
+OpenHands reads only the failures that Keycloak saves. In the Keycloak admin console, the realm's
+user event settings must save events and include the `LOGIN_ERROR` event type. A new installation
+saves them for 7 days. An existing installation is set up the same way when it is upgraded, unless
+the realm's user event settings were changed before. Later upgrades and restarts keep the event
+settings you choose in Keycloak. If you turn saved events off, or remove `LOGIN_ERROR`, OpenHands
+records no sign-ins that fail inside Keycloak.
+
+OpenHands does not record:
+
+- A sign-in that fails at your identity provider, such as a wrong password that is entered there.
 - A sign-in request that is incomplete, or that fails because the identity provider cannot be
   reached.
 - A password that a Super Admin sets for another person.
 
 The Audit Log never records a password, a token, or the content of a SAML response.
 
-OpenHands Enterprise server 1.114.0 and later record the events in [Sign-In](#sign-in).
+OpenHands Enterprise server 1.114.0 and later record the events in [Sign-In](#sign-in). Server
+1.115.0 and later record the sign-ins that fail inside Keycloak.
 
 ### Proxy Allowlist
 
@@ -400,17 +428,20 @@ The response lists the newest events first:
   `instance.proxy_allowlist.created`, `instance.proxy_allowlist.updated`, and
   `instance.proxy_allowlist.deleted`.
 - **`outcome`**: The value is `success` for a change, `denied` for a refused attempt, and `failure`
-  for a failed attempt or a sign-in that OpenHands refused. See
+  for a failed attempt or a failed sign-in. See
   [Denied and Failed Attempts](#denied-and-failed-attempts) and [Sign-In](#sign-in).
-- **`actor_type`**: The value is `user` or `service_account`. It is `anonymous` for a sign-in that
-  OpenHands refused: `actor_user_id`, `actor_email`, and `actor_role` are then `null`.
+- **`actor_type`**: The value is `user` or `service_account`. It is `anonymous` for a failed
+  sign-in: `actor_user_id`, `actor_email`, and `actor_role` are then `null`.
 - **`actor_role`**: The actor's role in the organization of the event. It is `superadmin` for a
   Super Admin who has no role there, or who acts in no organization.
 - **`auth_method`**: The value is `session` for a change made in the browser and `api_key` for a
   change made with an API key. For an API key, `metadata` holds its `api_key_id` and `api_key_name`.
   The value is `null` for an event recorded while a person signs in, such as `org.member.joined`.
-- **`metadata`**: For a sign-in, `metadata` holds `identity_provider`. For a sign-in that OpenHands
-  refused, it also holds `reason`.
+- **`metadata`**: For a sign-in, `metadata` holds `identity_provider`. For a failed sign-in, it also
+  holds `reason`.
+- **`source`**: The value is `app` for an event that OpenHands recorded itself. It is `keycloak` for
+  a sign-in that failed inside Keycloak. That event has Keycloak's time and IP address, and its
+  `user_agent` is `null`.
 
 ### Narrow the List
 
