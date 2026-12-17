@@ -95,13 +95,48 @@ firewall or forward proxy.
    Review all matching policies for shared rules that would allow access to
    another group's listener or to the internet directly.
 
-4. As a Super Admin, open a [Sandbox Spec](/enterprise/sandbox-specs) and select
+4. Apply a policy for sandboxes whose spec has no egress group. Keep
+   `sandboxNetworkPolicy.internet.enabled` set to `false`, because a group
+   policy can't block a destination that another policy allows. Without this
+   policy, sandboxes outside a group can reach only the destinations in the
+   chart's policy. This example allows them to reach a general-purpose proxy.
+   Apply it together with the group policies.
+
+   ```yaml
+   apiVersion: networking.k8s.io/v1
+   kind: NetworkPolicy
+   metadata:
+     name: allow-ungrouped-sandbox-proxy
+     namespace: openhands-sandboxes
+   spec:
+     podSelector:
+       matchExpressions:
+         - key: runtime_id
+           operator: Exists
+         - key: sandbox.openhands.dev/egress-group
+           operator: DoesNotExist
+     policyTypes:
+       - Egress
+     egress:
+       - to:
+           - namespaceSelector:
+               matchLabels:
+                 kubernetes.io/metadata.name: egress-proxies
+             podSelector:
+               matchLabels:
+                 app: default-proxy
+         ports:
+           - protocol: TCP
+             port: 3128
+   ```
+
+5. As a Super Admin, open a [Sandbox Spec](/enterprise/sandbox-specs) and select
    its `Egress Group` under `Network`. Set `Warm instances` to `0` and leave
    `Fuse S3 mount` disabled. If you use a forward proxy, set `HTTP_PROXY` and
    `HTTPS_PROXY` in the spec to the group's proxy address. Add only approved
    direct destinations to `NO_PROXY`. Save the spec and assign it to the
    workflows that need it using an [Agent Profile](/enterprise/agent-profiles).
-5. Start a fresh sandbox for each group. Check the pod labels, then verify from
+6. Start a fresh sandbox for each group. Check the pod labels, then verify from
    each sandbox that an approved hostname works, a disallowed hostname is
    rejected, and the sandbox cannot bypass the proxy or reach the other
    group's proxy.
