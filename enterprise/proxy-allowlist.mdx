@@ -1,0 +1,144 @@
+---
+title: Proxy Allowlist
+sidebarTitle: Proxy Allowlist
+description: Control which MCP server URLs the OpenHands Enterprise application connects to on behalf of users.
+icon: shield-check
+---
+
+Use the proxy allowlist to control which URLs the OpenHands Enterprise application connects to on a
+user's behalf. A Super Admin manages the list on `Super Admin Dashboard > Proxy allowlist`. This page
+describes OpenHands Enterprise server 1.108.0 and later.
+
+## What the Proxy Allowlist Controls
+
+Some features make the OpenHands application, not the user's browser or sandbox, open a connection to
+a URL that a user entered. Today these are the MCP server connections behind:
+
+- `Test connection` for an MCP server.
+- Signing in to an MCP server with OAuth.
+- Calling a tool of a saved MCP server through the API
+  (`POST /api/v1/mcp/servers/{name}/call-tool`).
+
+The application runs inside your network, so it can reach hosts that users cannot. The application
+connects only when the URL matches an enabled entry on the allowlist. Without the list, a user could
+point one of these features at an internal service and read the response.
+
+The list does not restrict agents. Agents in sandboxes can reach any MCP server that a user or
+organization has saved, whether or not it is on the list.
+
+Each entry has a `Used for` value that names the feature it applies to. A host approved for one
+feature is not approved for another. `MCP servers` is the only value today.
+
+## How It Protects Your Network
+
+The application checks every connection in two ways:
+
+- **URL check**: The URL must match an enabled entry on its scheme, host, port, and path. OpenHands
+  compares the parsed parts of the URL, so `https://mcp.example.com.evil.test/` does not match an
+  entry for `mcp.example.com`. OpenHands rejects URLs with user info, encoded hosts, encoded slashes,
+  dot segments, backslashes, or control characters.
+- **Address check**: OpenHands resolves the host name once and connects only to a public address. A
+  host on the allowlist can also use a private-network address (RFC 1918, CGNAT, or unique local
+  IPv6). This is how you approve an MCP server on your internal network. Loopback, link-local
+  (including cloud metadata addresses), and other special addresses are never allowed.
+
+If the application uses an outbound proxy set with `HTTP_PROXY`, `HTTPS_PROXY`, or `ALL_PROXY`, you
+don't need an entry for the proxy. The allowlist still applies to the MCP server's URL.
+
+## Entries That Exist After an Upgrade
+
+When you upgrade to a version that includes the allowlist, OpenHands adds two kinds of entries. You
+can edit, disable, or delete both.
+
+- **Catalog servers**: 22 remote MCP servers from the MCP Library, such as GitHub, GitLab.com,
+  Atlassian, Linear, Slack, Sentry, and Datadog. All use `https` on port 443.
+- **Servers already in use**: One entry for each MCP server URL that members, organizations, or
+  legacy user settings had already saved. These entries have the description
+  `Imported from existing MCP settings (review)`. OpenHands skips a saved server whose URL it cannot
+  turn into a safe entry, such as one that points at `localhost` or contains a `${SECRET}` reference.
+
+Review the imported entries after you upgrade. Users typed those URLs, and an entry also allows
+private-network addresses for its host. Search the list for `Imported` and disable or delete anything
+you don't recognize.
+
+## Is the Allowlist On by Default?
+
+Yes. The allowlist is on after the upgrade, and there is no setting on the dashboard to turn it off.
+To control what the application can reach, add, disable, or delete entries.
+
+<Warning>
+  For local development only, an operator can set the environment variable
+  `MCP_TEST_ALLOW_LOCAL_TARGETS=true` on the application. It turns off the allowlist and the address
+  check together, so the application can reach any host. Don't set it on a shared installation.
+</Warning>
+
+## Can Members Add Their Own MCP Servers?
+
+Members can add and save MCP servers without a Super Admin, but the application can connect to a
+server only if it is on the allowlist.
+
+| Action | Server not on the allowlist | Server on the allowlist |
+| --- | --- | --- |
+| Save the server in `Settings > MCP` | Allowed | Allowed |
+| Use the server in a conversation | Allowed | Allowed |
+| `Test connection` | Refused | Allowed |
+| Sign in with OAuth | Refused | Allowed |
+| Call a tool through the API | Refused | Allowed |
+
+A refused request returns a `403` error that says the host is not on the proxy allowlist for `mcp`
+and to ask a Super Admin to add it. An Admin or Owner who adds an
+[organization MCP server](/enterprise/org-mcp-servers) is subject to the same rules. Only Super
+Admins can change the list. Organization Owners and Admins cannot.
+
+## Manage the Allowlist
+
+1. As a Super Admin, open `Super Admin Dashboard > Proxy allowlist`.
+2. Select `Add entry`, or use a row's menu to edit, disable, enable, or delete an entry.
+3. Use `Search by host or description` to find an entry.
+
+An entry has these fields:
+
+| Field | Description |
+| --- | --- |
+| `Used for` | The feature the entry applies to. Choose `MCP servers`. |
+| `Host` | An exact host, such as `mcp.example.com`, or a wildcard such as `*.mcp.example.com`. A wildcard matches exactly one label, so `*.mcp.example.com` matches `a.mcp.example.com` but not `a.b.mcp.example.com`. Use a wildcard only for a domain that the vendor fully controls, never for a shared platform such as `github.io`. |
+| `Path prefix` | The URL path must equal this value or continue it at a `/`. The default is `/`. |
+| `Port` | The default is 443, or 80 for plain HTTP. |
+| `Allow plain HTTP (not encrypted)` | Select this to allow `http` instead of `https`. |
+| `Description` | A note for other admins. |
+| `Enabled` | A disabled entry stays on the list but doesn't match. |
+
+A change takes effect at once for the server that handled it, and within 30 seconds for other
+replicas.
+
+### Approve an Internal MCP Server
+
+To let users test and sign in to `https://mcp.corp.example/`, add an entry with `Used for` set to
+`MCP servers`, `Host` set to `mcp.corp.example`, and the default port and path. The same request that
+returned `403` now connects. Disable or delete the entry to block the server again.
+
+### Manage the Allowlist Through the API
+
+Super Admins can also manage entries with these endpoints:
+
+```text
+GET    /api/admin/proxy-allowlist
+POST   /api/admin/proxy-allowlist
+PUT    /api/admin/proxy-allowlist/{id}
+DELETE /api/admin/proxy-allowlist/{id}
+```
+
+`GET` accepts `page_id`, `limit`, `q` for search, and `purpose` for filtering. `PUT` replaces all
+editable fields of the entry.
+
+## Audit Trail
+
+OpenHands records each time a Super Admin adds, edits, or removes an entry. See
+[Audit Log](/enterprise/audit-log#proxy-allowlist).
+
+## Related Pages
+
+- [Super Admin Dashboard](/enterprise/super-admin)
+- [Organization MCP Servers](/enterprise/org-mcp-servers)
+- [Audit Log](/enterprise/audit-log)
+- [Model Context Protocol](/overview/model-context-protocol)

@@ -1,0 +1,154 @@
+---
+title: Public-Key Authentication
+description: Authenticate Agent Server HTTP requests with short-lived signed JWTs verified against public keys, so no shared secret has to reach the server.
+---
+
+The Agent Server accepts signed JSON Web Tokens (JWTs) on `/api/*` requests, in addition to the
+[session API key](/sdk/guides/agent-server/local-server#start-with-an-api-key). Configure the server with
+the issuer's **public** key. A public key is not secret, so you can put it in the environment of every
+server while the private key stays with the service that issues tokens.
+
+We recommend public-key authentication when an orchestrator starts many servers and calls them on behalf
+of users, for example with [deferred init](/sdk/guides/agent-server/deferred-init).
+
+## Configure Public Keys
+
+Set one indexed group of variables for each key:
+
+```bash
+export OH_AUTH_PUBLIC_KEYS_0_KID="orchestrator-2026-12"
+export OH_AUTH_PUBLIC_KEYS_0_PUBLIC_KEY="$(cat public.pem)"
+export OH_AUTH_PUBLIC_KEYS_0_ISSUER="https://issuer.example"
+export OH_AUTH_PUBLIC_KEYS_0_AUDIENCE="agent-server"
+
+python -m openhands.agent_server --host 0.0.0.0 --port 8000
+```
+
+| Variable | Required | Description |
+|---|---|---|
+| `OH_AUTH_PUBLIC_KEYS_<n>_KID` | Yes | Key ID. Tokens select the key with the `kid` header. Must be unique. |
+| `OH_AUTH_PUBLIC_KEYS_<n>_PUBLIC_KEY` | Yes | A PEM public key, or a single JWK as a JSON object. |
+| `OH_AUTH_PUBLIC_KEYS_<n>_ISSUER` | Yes | Required `iss` claim of tokens signed by this key. |
+| `OH_AUTH_PUBLIC_KEYS_<n>_AUDIENCE` | Yes | Required `aud` claim of tokens signed by this key. |
+| `OH_AUTH_PUBLIC_KEYS_<n>_SCOPES_<m>` | No | Scopes this key may grant. Defaults to `api`. |
+| `OH_AUTH_TOKEN_MAX_LIFETIME_SECONDS` | No | Longest accepted token lifetime (`exp` minus `nbf`). Defaults to `3600`. |
+| `OH_AUTH_TOKEN_LEEWAY_SECONDS` | No | Clock skew tolerated for `exp` and `nbf`. Defaults to `30`. |
+
+You can also set `auth_public_keys`, `auth_token_max_lifetime_seconds` and `auth_token_leeway_seconds` in
+the Agent Server JSON config file. The server refuses to start if a key is a private key, uses an
+unsupported curve, or shares a `kid` with another key.
+
+A server with public keys configured requires authentication, even when no session API key is set.
+Session API keys keep working next to public keys.
+
+## Supported Keys and Algorithms
+
+The server accepts only these signing algorithms:
+
+| Algorithm | Key type |
+|---|---|
+| `ES384` (recommended) | EC, curve P-384 |
+| `EdDSA` | Ed25519 or Ed448 |
+
+Tokens with `alg: none`, any `HS*` algorithm, or any other algorithm are rejected.
+
+Generate an ES384 key pair with OpenSSL:
+
+```bash
+openssl ecparam -name secp384r1 -genkey -noout -out private.pem
+openssl ec -in private.pem -pubout -out public.pem
+```
+
+Keep `private.pem` with the token issuer. Only `public.pem` goes to the server.
+
+## Issue a Token
+
+Sign the token with the private key and set the `kid` header to the configured key ID. The token must carry
+these claims:
+
+| Claim | Requirement |
+|---|---|
+| `iss` | Equal to the key's configured issuer. |
+| `aud` | Equal to the key's configured audience. |
+| `exp` | Expiry time. |
+| `nbf` | Not-before time. `exp` minus `nbf` must not exceed `OH_AUTH_TOKEN_MAX_LIFETIME_SECONDS`. |
+| `scope` | Space-separated scopes. Each must be listed for the key. Use `api` to call `/api/*`. |
+
+Tokens may also carry `sub`. The server does not use it for access decisions.
+
+This example signs a five-minute token with [joserfc](https://jose.authlib.org/):
+
+```python
+import time
+
+from joserfc import jwk, jwt
+
+with open("private.pem", "rb") as f:
+    private_key = jwk.import_key(f.read(), "EC")
+
+now = int(time.time())
+token = jwt.encode(
+    {"alg": "ES384", "kid": "orchestrator-2026-12"},
+    {
+        "iss": "https://issuer.example",
+        "aud": "agent-server",
+        "sub": "orchestrator",
+        "scope": "api",
+        "nbf": now,
+        "exp": now + 300,
+    },
+    private_key,
+    algorithms=["ES384"],
+)
+print(token)
+```
+
+## Call the Server
+
+Send the token as a bearer token:
+
+```bash
+curl \
+  -H "Authorization: Bearer $TOKEN" \
+  http://127.0.0.1:8000/api/conversations/count
+```
+
+The server returns `401 Unauthorized` when the token is invalid for any reason: expired, not yet valid,
+wrong `iss` or `aud`, unknown `kid`, missing claims, a lifetime over the maximum, or a scope the key does
+not allow. The server's OpenAPI schema declares the HTTP bearer security scheme.
+
+## Rotate Keys
+
+List the old and new keys together so the issuer can switch without downtime:
+
+1. Add the new public key under the next index, for example `OH_AUTH_PUBLIC_KEYS_1_*`, and restart the
+   servers.
+2. Switch the issuer to sign with the new private key and `kid`.
+3. After the old tokens expire, remove the old key. Renumber the remaining environment-variable groups
+   contiguously from index `0`, keeping their `kid` values unchanged, and restart the servers.
+
+Tokens signed by a removed key are rejected.
+
+## Scopes
+
+A key's `scopes` list limits what its tokens can do. A token can carry only scopes that its key allows.
+
+| Scope | Reaches |
+|---|---|
+| `api` | The regular `/api/*` routes. |
+| `init` | `POST /api/init` on a [deferred-init](/sdk/guides/agent-server/deferred-init) server. |
+
+Use separate keys to separate privileges. For example, give an orchestrator that only activates warm
+servers a key limited to `OH_AUTH_PUBLIC_KEYS_0_SCOPES_0=init`, and give full-access callers a different key
+with `api`.
+
+## Where JWTs Are Accepted
+
+JWTs are accepted on the HTTP `/api/*` routes. These endpoints still require a session API key:
+
+- WebSocket connections
+- The workspace session cookie endpoint and the workspace file routes
+- The OpenAI-compatible gateway
+- The Canvas extensions bridge
+
+The Python SDK and TypeScript clients send a session API key. They do not yet send bearer tokens.
