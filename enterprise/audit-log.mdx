@@ -23,6 +23,8 @@ Jira workspace links and Git provider webhooks, and to the proxy allowlist. It r
 users, Super Admins, auth providers, the license, instance settings, and feature flags. It also
 records sign-ins, sign-outs, and password changes. See [Recorded Events](#recorded-events).
 
+You can download the events as a CSV or NDJSON file. See [Export the Events](#export-the-events).
+
 ## Turn On the Audit Log
 
 1. As a Super Admin, open `Super Admin Dashboard > Instance Settings`.
@@ -97,6 +99,40 @@ days in the viewer's own time zone, so a person in another time zone can see a d
 
 OpenHands Enterprise server 1.114.0 and later have the filters.
 
+### Export the Events
+
+Export the list to open it in a spreadsheet or to load it into a SIEM.
+
+1. Set the filters. The file has the events that match them. With no filter, it has every event.
+2. Select `Export`.
+3. Select `CSV (spreadsheet)` or `NDJSON (for a SIEM)`.
+
+Your browser downloads a file with a name such as `audit_log_export_20261217_101530.csv`. The time
+in the name is in UTC.
+
+| Format | The file has |
+| --- | --- |
+| `CSV (spreadsheet)` | A header row, then one event per row. The columns are the fields of the API. `changes` and `metadata` are JSON text in one cell. |
+| `NDJSON (for a SIEM)` | One event per line, as a JSON object with the fields of the API. |
+
+See [Read Events Through the API](#read-events-through-the-api) for the fields.
+
+The file lists the newest events first, like the page. It has every event that matches the filters,
+not only the events the page has loaded.
+
+One file has at most 500,000 events. A file with exactly 500,000 events can be missing older
+events. To get them, set `From` and `To` to a shorter range and export each range.
+
+In a CSV file, OpenHands puts a `'` in front of a value that starts with `=`, `+`, `-`, `@`, a tab,
+or a carriage return. A spreadsheet then shows the value as text and does not run it as a formula.
+An NDJSON file has every value unchanged.
+
+Like the page, the file never has a secret's value.
+
+OpenHands records each export as an event. See [Audit Log Exports](#audit-log-exports).
+
+OpenHands Enterprise server 1.115.0 and later have `Export`.
+
 ## View the Audit Log of the Instance
 
 As a Super Admin, open `Super Admin Dashboard > Audit Log`.
@@ -133,6 +169,10 @@ views, and all of them are part of the page's address. Two things differ:
 - `Failed sign-ins` sets the `Action` filter to `Failed sign-in`, and choosing that action turns the
   quick view on.
 
+The page also has `Export`. See [Export the Events](#export-the-events). The file has the events
+that match the filters, `All organizations`, and the quick view. Each event also has `org_id` and
+`org_name`.
+
 OpenHands records `Super Admin` as the role of a Super Admin who acts in no organization, or in an
 organization where they have no role. A Super Admin who is an Admin or Owner of the organization is
 recorded with that role there. OpenHands Enterprise server 1.114.0 and later record `Super Admin`,
@@ -142,8 +182,9 @@ so `Super Admin actions` does not list earlier events.
 
 The Audit Log records the changes in this section. For organization secrets, it also records an
 attempt that did not go through. See [Denied and Failed Attempts](#denied-and-failed-attempts). It
-also records a sign-in that OpenHands refuses. See [Sign-In](#sign-in). It does not record other
-changes, such as changes to personal secrets or MCP servers.
+also records a sign-in that OpenHands refuses. See [Sign-In](#sign-in). It records each export of
+the Audit Log too. See [Audit Log Exports](#audit-log-exports). It does not record other changes,
+such as changes to personal secrets or MCP servers.
 
 ### Organization Secrets
 
@@ -477,6 +518,26 @@ OpenHands Enterprise server 1.114.0 and later record these events with no organi
 versions recorded them in the Audit Log of the organization that the Super Admin had selected at
 the time. Those events stay there, and that organization's Admins and Owners still see them.
 
+### Audit Log Exports
+
+OpenHands records an event each time a person exports an Audit Log, from the page or through the
+API.
+
+| Action | Recorded when | Summary |
+| --- | --- | --- |
+| `Exported Audit Log` | An Admin or Owner exports the organization's Audit Log, or a Super Admin exports the Audit Log of the instance. | The format, `csv` or `ndjson`, and each filter of the export as the API names it, such as `category: secret`. |
+
+`Target` is `Audit log`.
+
+An export of an organization's Audit Log goes to that organization's Audit Log. An export of the
+Audit Log of the instance belongs to no organization, also when it has the events of one
+organization only. It shows under `Instance` on `Super Admin Dashboard > Audit Log`.
+
+OpenHands records the export when the download starts. A download that you cancel is recorded too.
+The file does not have the event of its own export.
+
+OpenHands Enterprise server 1.115.0 and later record these events.
+
 ### Denied and Failed Attempts
 
 OpenHands also records an attempt to create, edit, replace, or delete an organization secret that
@@ -575,7 +636,7 @@ The response lists the newest events first:
   `integration.workspace.unlinked`, `integration.webhook.installed`,
   `integration.webhook.updated`, and `integration.webhook.removed`. The proxy allowlist actions are
   `instance.proxy_allowlist.created`, `instance.proxy_allowlist.updated`, and
-  `instance.proxy_allowlist.deleted`.
+  `instance.proxy_allowlist.deleted`. The export action is `audit_log.exported`.
 - **`outcome`**: The value is `success` for a change, `denied` for a refused attempt, and `failure`
   for a failed attempt or a sign-in that OpenHands refused. See
   [Denied and Failed Attempts](#denied-and-failed-attempts) and [Sign-In](#sign-in).
@@ -588,7 +649,8 @@ The response lists the newest events first:
   The value is `null` for an event recorded while a person signs in, such as `org.member.joined`,
   and for a Jira workspace that is saved when the person returns from signing in to Jira.
 - **`metadata`**: For a sign-in, `metadata` holds `identity_provider`. For a sign-in that OpenHands
-  refused, it also holds `reason`.
+  refused, it also holds `reason`. For an export, it holds `format` and `filters`, the parameters
+  that narrowed the export.
 
 ### Narrow the List
 
@@ -654,6 +716,35 @@ This endpoint accepts the parameters in [Narrow the List](#narrow-the-list) and 
 | `actor_role` | The events whose actor had that role, such as `superadmin`. |
 
 Both endpoints return `403` while the Audit Log is turned off.
+
+### Export the Events Through the API
+
+To get every event that matches in one response, add `/export` to either endpoint and set `format`
+to `csv` or `ndjson`:
+
+```bash
+curl --fail --silent --show-error --get \
+  "$OH_BASE_URL/api/organizations/$ORG_ID/audit-events/export" \
+  --data-urlencode "format=ndjson" \
+  --data-urlencode "occurred_at__gte=2026-12-01T00:00:00Z" \
+  -H "Authorization: Bearer $OH_API_KEY" \
+  --output audit-log.ndjson
+```
+
+The response is the file that [Export the Events](#export-the-events) describes: the newest events
+first, and at most 500,000 events.
+
+- **`format`**: Required. OpenHands answers `422` without it.
+- **Filters**: `/api/organizations/$ORG_ID/audit-events/export` accepts the parameters in
+  [Narrow the List](#narrow-the-list). `/api/admin/audit-events/export` also accepts `org_id`,
+  `instance_only`, and `actor_role`. Neither endpoint uses `limit` or `page_id`.
+- **Access**: Each export endpoint needs the same API key as its list endpoint, and returns `403`
+  while the Audit Log is turned off.
+
+Each request is recorded as an `audit_log.exported` event. See
+[Audit Log Exports](#audit-log-exports).
+
+OpenHands Enterprise server 1.115.0 and later have these endpoints.
 
 ## Related Pages
 
