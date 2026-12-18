@@ -15,12 +15,17 @@ Use the Audit Log to see who changed what in an organization, when, and from whe
 change is one event. It names the person who made the change, their role, the item they changed,
 and the address the request came from. Admins and Owners read the events on `Settings > Audit Log`.
 Super Admins read the events of every organization, and the events that belong to none, on
-`Super Admin Dashboard > Audit Log`.
+`Super Admin Dashboard > Audit Log`. To collect the events in your own system, see
+[Send Events to a SIEM](#send-events-to-a-siem).
 
 The Audit Log records changes to [organization secrets](/enterprise/secrets-management), to the
-organization's members and invitations, to the organization itself and its settings, to budgets, and
-to the proxy allowlist. It also records sign-ins, sign-outs, and password changes. See
+organization's members and invitations, to the organization itself and its settings, to budgets, to
+API keys and service accounts, to automations, to Jira workspace links and Git provider webhooks,
+and to the proxy allowlist. It records changes to users, Super Admins, auth providers, the license,
+instance settings, and feature flags. It also records sign-ins, sign-outs, and password changes. See
 [Recorded Events](#recorded-events).
+
+You can download the events as a CSV or NDJSON file. See [Export the Events](#export-the-events).
 
 ## Turn On the Audit Log
 
@@ -36,6 +41,7 @@ the switch is on, so the pages also show changes made before you turned it on.
 | --- | :---: | :---: | :---: |
 | Open `Settings > Audit Log` | No | Yes | No |
 | Read an organization's events through the API | No | Yes | No |
+| See `Created by`, `Last changed`, and `View history` on `Settings > Secrets` | No | Yes | No |
 | Open `Super Admin Dashboard > Audit Log` | No | No | Yes |
 | Read the events of the instance through the API | No | No | Yes |
 
@@ -59,16 +65,32 @@ The page lists the newest events first. Select `Load more` to see the next 50 ev
 | Column | Shows |
 | --- | --- |
 | `Time` | When the change was made, in your browser's time zone. |
-| `Actor` | The email address of the person who made the change, and their role in the organization at that time. A Super Admin who has no role in the organization shows `Super Admin`. A sign-in that OpenHands refused shows `Not signed in`. |
+| `Actor` | The email address of the person who made the change, and their role in the organization at that time. A Super Admin who has no role in the organization shows `Super Admin`. A failed sign-in shows `Not signed in`. A change to an automation that no person made shows `System` or `Git Sync`. |
 | `Action` | What happened, such as `Updated org secret`, with a summary of what changed. For a sign-in, the summary names the identity provider. An attempt that did not go through has a `Denied` or `Failure` badge. |
 | `Target` | The item that was changed, such as the secret's name. |
 | `IP address` | The address the request came from. |
 
-Depending on how your installation forwards client addresses, `IP address` can show your ingress or
-load balancer instead of the person's own address.
+The address in `IP address` depends on your installation:
 
-OpenHands keeps events indefinitely. You cannot edit or delete them from OpenHands, and an event
-keeps the actor's email address and IP address after that user is deleted.
+| Installation | `IP address` shows |
+| --- | --- |
+| Kubernetes (Helm) | The address of your ingress controller. To record the person's address, set `env.FORWARDED_ALLOW_IPS` in your Helm values to the addresses of your ingress controller. Read [Client IP Addresses](https://github.com/OpenHands/OpenHands-Cloud/blob/main/charts/openhands/README.md#client-ip-addresses) in the chart README first. |
+| Docker Compose | The address that connects to OpenHands. That is the person's address, or the address of a load balancer or tunnel that you run in front of OpenHands. Docker Desktop and rootless Podman show a gateway address of the Docker network instead, and so does a browser on the Docker host. OpenHands Enterprise server 1.113.0 and earlier show the address of the `proxy` container. |
+| VM | An address of the VM, not the person's address. |
+
+A change to an automation has no IP address. See [Automations](#automations).
+
+OpenHands keeps events for 365 days and then deletes them. To change the number of days, a Super
+Admin sets `Audit Log retention (days)` on `Super Admin Dashboard > Instance Settings`, from 1 to
+3650. `Settings > Audit Log` shows how long events are kept. After you lower the number, OpenHands
+deletes the older events at its next daily maintenance run, and you cannot restore them. A Docker
+Compose installation does not run that maintenance, so it keeps all events.
+
+You cannot edit events, and you cannot delete them in another way. An event keeps the actor's email
+address and IP address after that user is deleted.
+
+OpenHands Enterprise server 1.114.0 and later delete events and have the setting. Earlier versions
+keep all events.
 
 ### Filter the Events
 
@@ -95,6 +117,77 @@ the address from your browser. They must have the same organization selected. `F
 days in the viewer's own time zone, so a person in another time zone can see a different range.
 
 OpenHands Enterprise server 1.114.0 and later have the filters.
+
+### See the History of One Secret
+
+To see every event of one organization secret:
+
+1. Open `Settings > Secrets`.
+2. Under `Organization secrets`, select `View history` on the secret.
+
+`Settings > Audit Log` opens with the events of that secret only. A `Target` filter above the list
+shows the secret's name. Select it to remove the filter.
+
+The list follows the secret through its renames. It has the events from before a rename, back to
+`Created org secret`. It does not have the events of an earlier secret that had the same name and
+was deleted or renamed.
+
+A line above the list says who created the secret and who last replaced its value. For example:
+
+```text
+TEAM_DEPLOY_TOKEN was created by admin@example.com on Nov 28, 2026, 2:02 PM. Its value was last
+replaced by owner@example.com on Dec 1, 2026, 8:31 PM.
+```
+
+The line can also say:
+
+| Line | Meaning |
+| --- | --- |
+| `The audit log does not show who created TEAM_DEPLOY_TOKEN.` | The Audit Log has no `Created org secret` event for the secret. For example, the secret was created before OpenHands recorded events. |
+| `No replacement of its value is recorded.` | The Audit Log has no `Replaced org secret value` event for the secret. |
+
+The other filters work together with the history. For example, set `Outcome` to `Denied` to see
+only the refused attempts to change the secret.
+
+See [Organization Secrets](#organization-secrets) for the events of a secret, and
+[See Who Created or Changed an Organization Secret](/enterprise/secrets-management#see-who-created-or-changed-an-organization-secret)
+for the columns on `Settings > Secrets`.
+
+OpenHands Enterprise server 1.115.0 and later have `View history` and the history of one secret.
+
+### Export the Events
+
+Export the list to open it in a spreadsheet or to load it into a SIEM.
+
+1. Set the filters. The file has the events that match them. With no filter, it has every event.
+2. Select `Export`.
+3. Select `CSV (spreadsheet)` or `NDJSON (for a SIEM)`.
+
+Your browser downloads a file with a name such as `audit_log_export_20261217_101530.csv`. The time
+in the name is in UTC.
+
+| Format | The file has |
+| --- | --- |
+| `CSV (spreadsheet)` | A header row, then one event per row. The columns are the fields of the API. `changes` and `metadata` are JSON text in one cell. |
+| `NDJSON (for a SIEM)` | One event per line, as a JSON object with the fields of the API. |
+
+See [Read Events Through the API](#read-events-through-the-api) for the fields.
+
+The file lists the newest events first, like the page. It has every event that matches the filters,
+not only the events the page has loaded.
+
+One file has at most 500,000 events. A file with exactly 500,000 events can be missing older
+events. To get them, set `From` and `To` to a shorter range and export each range.
+
+In a CSV file, OpenHands puts a `'` in front of a value that starts with `=`, `+`, `-`, `@`, a tab,
+or a carriage return. A spreadsheet then shows the value as text and does not run it as a formula.
+An NDJSON file has every value unchanged.
+
+Like the page, the file never has a secret's value.
+
+OpenHands records each export as an event. See [Audit Log Exports](#audit-log-exports).
+
+OpenHands Enterprise server 1.115.0 and later have `Export`.
 
 ## View the Audit Log of the Instance
 
@@ -132,6 +225,10 @@ views, and all of them are part of the page's address. Two things differ:
 - `Failed sign-ins` sets the `Action` filter to `Failed sign-in`, and choosing that action turns the
   quick view on.
 
+The page also has `Export`. See [Export the Events](#export-the-events). The file has the events
+that match the filters, `All organizations`, and the quick view. Each event also has `org_id` and
+`org_name`.
+
 OpenHands records `Super Admin` as the role of a Super Admin who acts in no organization, or in an
 organization where they have no role. A Super Admin who is an Admin or Owner of the organization is
 recorded with that role there. OpenHands Enterprise server 1.114.0 and later record `Super Admin`,
@@ -141,8 +238,9 @@ so `Super Admin actions` does not list earlier events.
 
 The Audit Log records the changes in this section. For organization secrets, it also records an
 attempt that did not go through. See [Denied and Failed Attempts](#denied-and-failed-attempts). It
-also records a sign-in that OpenHands refuses. See [Sign-In](#sign-in). It does not record other
-changes, such as changes to personal secrets or MCP servers.
+also records a failed sign-in. See [Sign-In](#sign-in). It records each export of the Audit Log
+too. See [Audit Log Exports](#audit-log-exports). It does not record other changes, such as
+changes to personal secrets or MCP servers.
 
 ### Organization Secrets
 
@@ -156,7 +254,7 @@ changes, such as changes to personal secrets or MCP servers.
 `Target` is the secret's name. After a rename, it is the new name.
 
 `delivery` and `proxy_hosts` show the `Deliver through the secret proxy` and `Approved hosts`
-settings of the secret. OpenHands Enterprise server 1.113.0 and later record them. Earlier versions
+settings of the secret. OpenHands Enterprise server 1.114.0 and later record them. Earlier versions
 do not record how a secret is delivered.
 
 The Audit Log never records a secret's value or the text of its description.
@@ -167,6 +265,8 @@ The Audit Log never records a secret's value or the text of its description.
 | --- | --- | --- |
 | `Changed member role` | A member's role changes. | The old and new role, such as `role: member → admin`. |
 | `Removed member` | A member is removed from the organization. | The role the member had. |
+| `Added member` | A Super Admin adds a user to the organization from the `Super Admin Dashboard`. | The role the user received. |
+| `Changed member status` | A Super Admin suspends or resumes a member's access to the organization from the `Super Admin Dashboard`. | The old and new status, such as `status: active → inactive`. |
 | `Invited member` | A person is invited by email. Each invited address is one event. | The invited role. |
 | `Revoked invitation` | A pending invitation is revoked. | None. |
 | `Accepted invitation` | The invited person accepts the invitation, or signs in with the invited email address. | The role the person received. |
@@ -178,8 +278,8 @@ The Audit Log never records a secret's value or the text of its description.
 For `Accepted invitation` and `Joined organization`, `Actor` is the person who joined. No Admin or
 Owner makes that request.
 
-A role change that keeps the same role records nothing. A provision-user request for a user who is
-already a member records nothing.
+A role or status change that keeps the same value records nothing. A provision-user request for a
+user who is already a member records nothing.
 
 ### Organizations
 
@@ -187,7 +287,8 @@ already a member records nothing.
 | --- | --- | --- |
 | `Created organization` | An organization is created. This includes the default organization, which the first person to sign in creates. | `owner` with the owner's email address, when the organization is created with an owner. |
 | `Updated organization` | The organization is renamed, or another of its own settings changes: its contact details, its organization defaults such as the default model, its application settings, or its sandbox access. | `name: OLD_NAME → NEW_NAME` for a rename. The settings listed under [Organization Settings](#organization-settings) also show their old and new value. Any other setting shows its name only, such as `llm_api_key changed`. |
-| `Deleted organization` | An Owner deletes the organization. | None. |
+| `Changed organization status` | A Super Admin suspends or resumes the organization. | The old and new status, such as `status: active → suspended`. |
+| `Deleted organization` | An Owner deletes the organization, or a Super Admin removes it from the `Super Admin Dashboard`. | None. |
 | `Claimed Git organization` | A Git organization is claimed for the organization. | None. |
 | `Removed Git organization claim` | A Git organization claim is removed. | None. |
 
@@ -197,12 +298,17 @@ claim, it is the provider and the Git organization, such as `github/acme`.
 The organization's own Audit Log is removed with the organization, so only
 `Super Admin Dashboard > Audit Log` shows `Deleted organization`.
 
-The Audit Log does not record a membership that a Super Admin changes from the
-`Super Admin Dashboard`: adding a user to an organization, changing their role, or suspending or
-removing them. It also does not record an organization that a Super Admin deletes there.
+A change that a Super Admin makes from the `Super Admin Dashboard` goes to the Audit Log of the
+organization that it changes: adding a user, changing a member's role, suspending, resuming, or
+removing a member, and suspending or resuming the organization. `Actor` is the Super Admin. Saving
+the status that the organization already has records nothing.
 
-OpenHands Enterprise server 1.113.0 and later record the events in
+OpenHands Enterprise server 1.114.0 and later record the events in
 [Members and Invitations](#members-and-invitations) and [Organizations](#organizations).
+
+OpenHands Enterprise server 1.115.0 and later record the changes that a Super Admin makes from the
+`Super Admin Dashboard`, and an organization that a Super Admin removes there. Earlier versions do
+not record them.
 
 #### Organization Settings
 
@@ -244,18 +350,104 @@ value.
 
 OpenHands Enterprise server 1.114.0 and later record the events in [Budgets](#budgets).
 
+### API Keys
+
+| Action | Recorded when | Summary |
+| --- | --- | --- |
+| `Created API key` | A person creates an OpenHands API key on `Settings > API Keys` or through the API. Signing in from the OpenHands CLI with `openhands login` also creates a key. | `token_role` with the key's access level, such as `full_access`. Also `expires_at`, when the key has an expiry time. |
+| `Deleted API key` | A person deletes an OpenHands API key. | None. |
+| `Rotated LLM key` | A person refreshes their LLM API key. | None. |
+
+`Target` is the key's name. A key with no name shows its ID. For `Rotated LLM key`, `Target` is
+`byor` for the `LLM API Key` on `Settings > API Keys`, and `managed` for the LLM key that OpenHands
+manages for the person in the organization.
+
+The event goes to the Audit Log of the organization that the key is bound to. A key for `All orgs`
+goes to the organization that the person has selected at that time.
+
+The Audit Log never records a key. It does not record a key that the provision-user API returns, or
+a key that OpenHands creates for its own use.
+
+### Service Accounts
+
+| Action | Recorded when | Summary |
+| --- | --- | --- |
+| `Created service account` | An Admin or Owner creates a [service account](/enterprise/automations/service-accounts). | None. |
+| `Renamed service account` | The service account's name changes. | `name: OLD_NAME → NEW_NAME`. |
+| `Disabled service account` | The service account is disabled. | None. |
+| `Enabled service account` | The service account is enabled again. | None. |
+| `Deleted service account` | The service account is deleted. | None. |
+| `Set service account secret` | A secret of the service account is created or replaced. | The secret's name, such as `DEPLOY_TOKEN changed`. |
+| `Deleted service account secret` | A secret of the service account is deleted. | The secret's name. |
+| `Set service account Git connection` | The service account's Git connection is created or replaced. | The old and new value of each setting that changed: `provider`, `host`, `github_app_id`, and `github_installation_id`. |
+| `Deleted service account Git connection` | The service account's Git connection is removed. | The values the connection had. |
+
+`Target` is the service account's name. After a rename, it is the new name.
+
+A rename to the name that the service account already has records nothing. Removing a Git
+connection that does not exist records nothing.
+
+The Audit Log never records a secret's value, a token, or a private key.
+
+OpenHands Enterprise server 1.114.0 and later record the events in [API Keys](#api-keys) and
+[Service Accounts](#service-accounts).
+
+### Automations
+
+The automation service reports each change to an [automation](/enterprise/automations), and
+OpenHands records it in the Audit Log of the automation's organization.
+
+| Action | Recorded when | Summary |
+| --- | --- | --- |
+| `Created automation` | An automation is created. | None. |
+| `Updated automation` | An automation is edited. | The name of each setting that changed, such as `name changed` or `trigger changed`. |
+| `Enabled automation` | An automation is turned on. | None. |
+| `Disabled automation` | An automation is turned off. | None. |
+| `Deleted automation` | An automation is deleted. | None. |
+| `Changed automation run-as account` | An Owner or Admin changes who the automation runs as: a [service account](/enterprise/automations/service-accounts), or themselves. | None. |
+
+`Target` is the automation's name.
+
+`Actor` is the person or the service account that made the change. Two kinds of change have no
+person, and show one of these instead:
+
+| Actor | The change was made by |
+| --- | --- |
+| `System` | OpenHands itself. For example, it turns off an automation whose runs keep failing. |
+| `Git Sync` | [Git Sync](/openhands/usage/agent-canvas/git-sync), which read the change from the organization's repository. |
+
+An automation event differs from the other events in these ways:
+
+- `IP address` is empty, and the event has no browser.
+- `Updated automation` names each changed setting as the automation service stores it. The Audit Log
+  never records an old or a new value of an automation, so a prompt cannot appear in it.
+- A save that edits an automation and also turns it on or off is one `Updated automation` event. Its
+  summary lists `enabled`.
+- A run-as change also turns the automation off. That is part of the same event.
+- The event appears up to 10 seconds after the change. While OpenHands cannot be reached, the
+  automation service keeps the event and sends it later. Such an event shows above the events that
+  were recorded in the meantime, with the time of the change.
+
+The Audit Log records changes to an automation, not its runs. It does not record an automation
+draft. It records the automation that you create from the draft.
+
+OpenHands Enterprise server 1.115.0 and later, with automation service 1.43.0 and later, record the
+events in [Automations](#automations). Changes from before the upgrade are not recorded.
+
 ### Sign-In
 
 | Action | Recorded when | Summary |
 | --- | --- | --- |
 | `Signed in` | A person signs in. | The identity provider, such as `Okta`. |
-| `Failed sign-in` | OpenHands refuses a sign-in. | The identity provider and the reason, such as `Login with Password · invalid_credentials`. |
+| `Failed sign-in` | OpenHands refuses a sign-in, or a sign-in fails inside Keycloak. | The identity provider and the reason, such as `Login with Password · invalid_credentials`. |
 | `Signed out` | A person signs out of their browser session. | None. |
-| `Set password` | A person sets or changes their own password: in `Settings`, through a sign-up link, or when the first administrator account is created. | None. |
+| `Set password` | A person sets or changes their own password: in `Settings`, through a sign-up link, or when the first administrator account is created. Also when a Super Admin sets the password of an account that already exists. | None. |
 
 `Target` is the email address of the account. `Actor` is the same person. A `Failed sign-in` is
 different: nobody is signed in, so `Actor` shows `Not signed in`, and `Target` is the account that
 was tried. The page shows a `Failure` badge under the action.
+
+For a password that a Super Admin sets, `Actor` is the Super Admin.
 
 The event goes to the Audit Log of the organization that the account has selected at that time. A
 person who belongs to several organizations appears only in that one.
@@ -267,6 +459,8 @@ No organization's Audit Log shows the following events. A Super Admin sees them 
   and shows under `Instance`.
 - An event of an account that has a personal workspace selected. A personal workspace has no
   `Audit Log` page. The event shows under the name of the workspace, such as `user_<USER_ID>_org`.
+- A `Set password` for a password that a Super Admin sets. The event belongs to no organization and
+  shows under `Instance`.
 
 The summary of a `Failed sign-in` ends with the reason:
 
@@ -283,17 +477,196 @@ The summary of a `Failed sign-in` ends with the reason:
 | `git_provider_login_failed` | OpenHands could not get the person's Git provider token. |
 | A sentence | The identity provider's account is not accepted. For example, the provider does not allow new registrations. |
 
-OpenHands records only the sign-ins that reach it. It does not record:
+#### Sign-Ins That Fail Inside Keycloak
 
-- A sign-in that fails at your identity provider or on the Keycloak sign-in page, such as a wrong
-  password that is entered there.
+On an installation that uses Keycloak, a sign-in can fail before it reaches OpenHands. An example is
+a wrong password on the Keycloak sign-in page. OpenHands reads these failures from Keycloak about
+once a minute and records each one as a `Failed sign-in`. The summary names `keycloak` and
+Keycloak's own error code, such as `keycloak · invalid_user_credentials`:
+
+| Reason | Keycloak refused the sign-in because |
+| --- | --- |
+| `invalid_user_credentials` | The password is wrong. |
+| `user_not_found` | No Keycloak account has that username or email address. |
+| `user_disabled` | The account is disabled in Keycloak. |
+| Another code | Keycloak rejected the sign-in for another reason. For example, `expired_code` means the sign-in page was open for too long. |
+
+These events differ from the other sign-in events:
+
+- `IP address` is the address that Keycloak saw.
+- `Target` is the email address of the OpenHands account when Keycloak knows the account. Otherwise
+  it is the username that was typed.
+- An event shows up to a minute after the sign-in.
+
+OpenHands reads only the failures that Keycloak saves. In the Keycloak admin console, the realm's
+user event settings must save events and include the `LOGIN_ERROR` event type. A new installation
+saves them for 7 days. An existing installation is set up the same way when it is upgraded, unless
+the realm's user event settings were changed before. Later upgrades and restarts keep the event
+settings you choose in Keycloak. If you turn saved events off, or remove `LOGIN_ERROR`, OpenHands
+records no sign-ins that fail inside Keycloak.
+
+OpenHands does not record:
+
+- A sign-in that fails at your identity provider, such as a wrong password that is entered there.
 - A sign-in request that is incomplete, or that fails because the identity provider cannot be
   reached.
-- A password that a Super Admin sets for another person.
 
 The Audit Log never records a password, a token, or the content of a SAML response.
 
-OpenHands Enterprise server 1.114.0 and later record the events in [Sign-In](#sign-in).
+OpenHands Enterprise server 1.114.0 and later record the events in [Sign-In](#sign-in). Server
+1.115.0 and later record a password that a Super Admin sets. Server 1.115.0 and later record the
+sign-ins that fail inside Keycloak.
+
+### Instance Administration
+
+OpenHands records an event when a Super Admin changes a user's account, the Super Admins, an auth
+provider, the license, the instance settings, or a feature flag. `Actor` is the Super Admin. The
+event belongs to no organization. It shows under `Instance` on `Super Admin Dashboard > Audit Log`,
+and no organization's Audit Log shows it.
+
+OpenHands Enterprise server 1.115.0 and later record the events in this section.
+
+#### Users
+
+| Action | Recorded when | Summary |
+| --- | --- | --- |
+| `Created user` | A Super Admin creates a user with a password. Also when a person creates their own account: the first administrator signs up, or a person uses a sign-up link for an email address that has no account. | None. |
+| `Enabled user` | A Super Admin activates a suspended account. | None. |
+| `Disabled user` | A Super Admin suspends an account. | None. |
+| `Deleted user` | A Super Admin deletes an account. | None. |
+| `Created sign-up link` | A Super Admin creates a sign-up link for an email address. | `role` with the role that the link gives, and `expires_at` with the time when the link expires. |
+
+`Target` is the email address of the account. For `Created sign-up link`, it is the email address
+that the link is for.
+
+When a person creates their own account, `Actor` is that person.
+
+A `Created sign-up link` event for a link that adds the person to an organization goes to the Audit
+Log of that organization.
+
+`Enabled user` and `Disabled user` are recorded each time, also when the account already had that
+state.
+
+#### Super Admins
+
+| Action | Recorded when | Summary |
+| --- | --- | --- |
+| `Granted Super Admin` | A Super Admin grants the Super Admin role to a user. Also when the first administrator signs up, and when a person uses a sign-up link that gives the Super Admin role. | None. |
+| `Revoked Super Admin` | A Super Admin revokes the Super Admin role from a user. | None. |
+
+`Target` is the email address of the user. When a person receives the role as they sign up, `Actor`
+is that person.
+
+Granting the role to a user who is already a Super Admin records nothing.
+
+#### Auth Providers
+
+| Action | Recorded when | Summary |
+| --- | --- | --- |
+| `Added auth provider` | A Super Admin adds a provider on `Super Admin Dashboard > Auth Providers`. | The settings of the provider. |
+| `Updated auth provider` | A provider's settings change. | Each changed setting, such as `enabled: false → true`. |
+| `Removed auth provider` | A provider is removed. | None. |
+| `Changed auth provider user link` | A Super Admin re-points a user link of a provider to another OpenHands account. | `user_id` with the IDs of the old and new account. |
+
+`Target` is the provider's title. For `Changed auth provider user link`, it is the email address
+that the provider has for the person, or the person's ID at the provider.
+
+The summary names each setting as the API does, such as `details.client_id`. The title, the
+switches, the client ID, the URLs, the scopes, and the other plain settings show their value. The
+client secret, the SAML signing key, certificates, the icon, and the attribute and group mappings
+show their name only, such as `details.client_secret changed`.
+
+A save that changes nothing records nothing.
+
+#### License and Instance Settings
+
+| Action | Recorded when | Summary |
+| --- | --- | --- |
+| `Saved license` | A Super Admin saves a license key or an offline license file. | `license_key changed` or `offline_license changed`. Also `kind`, which is `key` or `offline`, when it changes. |
+| `Updated instance settings` | A Super Admin changes the company name or logo, or a policy setting for automations, sandboxes, or skills. | The old and new value of `company_name`, `max_run_duration`, `default_run_duration`, `concurrent_sandboxes`, `daily_sandbox_quota`, and `allow_public_skills`. The logo shows as `logo changed`. |
+
+`Target` is `License` for `Saved license`. For `Updated instance settings`, it is
+`Instance settings` for the company name and logo, and `Operational settings` for a policy setting.
+
+`Saved license` is recorded each time, also when the license is the same. A save of instance
+settings that changes nothing records nothing.
+
+#### Feature Flags
+
+| Action | Recorded when | Summary |
+| --- | --- | --- |
+| `Created feature flag` | A feature flag is saved for the first time. | `description` and `enabled` with their values. |
+| `Updated feature flag` | A feature flag is turned on or off, or its description changes. | Each changed setting, such as `enabled: false → true`. |
+| `Deleted feature flag` | A feature flag is deleted. | None. |
+| `Added feature flag rule` | A targeting rule is added to a feature flag. | The settings of the rule: `effect`, `user_id`, `org_id`, `email_pattern`, `percentage`, and `priority`. |
+| `Removed feature flag rule` | A targeting rule is removed from a feature flag. | The settings that the rule had. |
+
+`Target` is the key of the feature flag, such as `ENABLE_AUDIT_LOG`.
+
+A switch on `Super Admin Dashboard > Instance Settings` that turns a feature on, such as
+`Enable Audit Log (beta)`, saves a feature flag. The first time you use the switch, OpenHands
+records `Created feature flag`. After that, it records `Updated feature flag`.
+
+A save that changes nothing records nothing.
+
+#### What Is Not Recorded
+
+The Audit Log never records a password, the URL of a sign-up link, a client secret, a signing key,
+a license, or the logo.
+
+OpenHands does not record:
+
+- An account that is created when a person signs in through an identity provider for the first
+  time.
+- A Super Admin role that a person receives at sign-in because their email address is in
+  `SUPER_ADMIN_EMAILS`.
+- A denied or failed attempt to make one of the changes in this section.
+- The progress of the setup wizard and the setup guide.
+
+### Integrations
+
+OpenHands records an event when a person links, changes, or unlinks a Jira Cloud or Jira Data
+Center workspace:
+
+| Action | Recorded when | Summary |
+| --- | --- | --- |
+| `Linked Jira workspace` | An Admin or Owner sets up the integration for a workspace for the first time. | `status`, which is `active` or `inactive`, and `svc_acc_email` with the service account's email address. |
+| `Updated Jira workspace` | The integration's settings change: the service account, the webhook secret, or whether the integration is active. | The old and new `status` and `svc_acc_email`. A new webhook secret or service account token shows as `webhook_secret changed` or `svc_acc_api_key changed`. |
+| `Unlinked Jira workspace` | The person who set up the integration removes it. | None. |
+
+`Target` is the workspace's host name, such as `yourcompany.atlassian.net`.
+
+For Jira Data Center, the summary also shows `webhook: → installed` when OpenHands installed the
+webhook in Jira, and `webhook: → removed` when OpenHands removed it.
+
+OpenHands keeps a workspace that was unlinked. Setting up the same workspace again is an
+`Updated Jira workspace` event with `status: inactive → active`. Saving the settings without a
+change records nothing.
+
+OpenHands also records an event when a person installs, changes, or removes a Git provider webhook:
+
+| Action | Recorded when | Summary |
+| --- | --- | --- |
+| `Installed webhook` | A person installs or reinstalls the webhook of a GitLab project or group, a Bitbucket Data Center repository, or an Azure DevOps organization. For Bitbucket Data Center, this includes enrolling a repository and regenerating its secret. | None. |
+| `Updated webhook` | A person saves the webhook ID of a Bitbucket Data Center repository. | `webhook_id changed`. |
+| `Removed webhook` | A person uninstalls the webhook of a Bitbucket Data Center repository or an Azure DevOps organization. | None. |
+
+`Target` is the provider and the resource, such as `gitlab/project/123`,
+`bitbucket_data_center/PROJ/my-repo`, or `azure_devops/my-organization`. For GitLab, it shows the
+ID of the project or group.
+
+A webhook belongs to no organization. The event goes to the Audit Log of the organization that the
+person has selected at that time. Members can manage these webhooks, so `Actor` can be a Member.
+
+The Audit Log does not record:
+
+- A member who links or unlinks only their own Jira account.
+- A Slack installation, or a person who links their Slack account.
+- A GitLab webhook that OpenHands installs without a request from a person.
+
+The Audit Log never records a webhook secret, a service account token, or a Jira admin token.
+
+OpenHands Enterprise server 1.115.0 and later record the events in [Integrations](#integrations).
 
 ### Proxy Allowlist
 
@@ -312,6 +685,40 @@ OpenHands records an event when a Super Admin adds, edits, or removes an approve
 OpenHands Enterprise server 1.114.0 and later record these events with no organization. Earlier
 versions recorded them in the Audit Log of the organization that the Super Admin had selected at
 the time. Those events stay there, and that organization's Admins and Owners still see them.
+
+### Audit Log Retention
+
+OpenHands records an event when a Super Admin changes `Audit Log retention (days)` on
+`Super Admin Dashboard > Instance Settings`. The event belongs to no organization. It shows under
+`Instance` on `Super Admin Dashboard > Audit Log`, and no organization's Audit Log shows it.
+
+| Action | Recorded when | Summary |
+| --- | --- | --- |
+| `Changed Audit Log retention` | A Super Admin saves a different number of days. | The old and new number of days, such as `audit_log_retention_days: 365 → 30`. |
+
+`Target` is `Audit log retention`. Saving the same number of days records nothing.
+
+OpenHands Enterprise server 1.114.0 and later record this event.
+
+### Audit Log Exports
+
+OpenHands records an event each time a person exports an Audit Log, from the page or through the
+API.
+
+| Action | Recorded when | Summary |
+| --- | --- | --- |
+| `Exported Audit Log` | An Admin or Owner exports the organization's Audit Log, or a Super Admin exports the Audit Log of the instance. | The format, `csv` or `ndjson`, and each filter of the export as the API names it, such as `category: secret`. |
+
+`Target` is `Audit log`.
+
+An export of an organization's Audit Log goes to that organization's Audit Log. An export of the
+Audit Log of the instance belongs to no organization, also when it has the events of one
+organization only. It shows under `Instance` on `Super Admin Dashboard > Audit Log`.
+
+OpenHands records the export when the download starts. A download that you cancel is recorded too.
+The file does not have the event of its own export.
+
+OpenHands Enterprise server 1.115.0 and later record these events.
 
 ### Denied and Failed Attempts
 
@@ -333,7 +740,7 @@ role, or with `Super Admin` when that person is a Super Admin. OpenHands does no
 by someone who is not signed in, a request that an API key's access level does not allow, or an
 attempt to change the proxy allowlist.
 
-OpenHands Enterprise server 1.113.0 and later record these attempts.
+OpenHands Enterprise server 1.114.0 and later record these attempts.
 
 ## Read Events Through the API
 
@@ -379,6 +786,7 @@ The response lists the newest events first:
       "metadata": {},
       "ip": "203.0.113.24",
       "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+      "request_id": "3f0c7a52b1e94d8e9a6c2f4b7d1e8a90",
       "source": "app"
     }
   ],
@@ -391,26 +799,59 @@ The response lists the newest events first:
   `next_page_id`. On the last page, `next_page_id` is `null`.
 - **`action`**: The secret actions are `org.secret.created`, `org.secret.updated`,
   `org.secret.value_replaced`, and `org.secret.deleted`. The member and invitation actions are
-  `org.member.role_changed`, `org.member.removed`, `org.member.invited`, `org.member.joined`,
+  `org.member.role_changed`, `org.member.removed`, `org.member.added`,
+  `org.member.status_changed`, `org.member.invited`, `org.member.joined`,
   `org.invitation.revoked`, `org.invitation.accepted`, and `user.provisioned`. The organization
-  actions are `org.created`, `org.updated`, `org.deleted`, `org.git_claim.added`, and
-  `org.git_claim.removed`. The budget actions are `org.budget.updated`, `org.budget.override.set`,
-  and `org.budget.override.removed`. The sign-in actions are `auth.login.succeeded`,
-  `auth.login.failed`, `auth.logout`, and `auth.password.set`. The proxy allowlist actions are
+  actions are `org.created`, `org.updated`, `org.status_changed`, `org.deleted`,
+  `org.git_claim.added`, and `org.git_claim.removed`. The budget actions are `org.budget.updated`,
+  `org.budget.override.set`, and `org.budget.override.removed`. The API key actions are
+  `api_key.created`, `api_key.deleted`, and `llm_key.rotated`. The service account actions are
+  `service_account.created`, `service_account.renamed`, `service_account.disabled`,
+  `service_account.enabled`, `service_account.deleted`, `service_account.secret.set`,
+  `service_account.secret.deleted`, `service_account.git_connection.set`, and
+  `service_account.git_connection.deleted`. The sign-in actions are
+  `auth.login.succeeded`, `auth.login.failed`, `auth.logout`, and `auth.password.set`. The user
+  actions are `user.created`, `user.enabled`, `user.disabled`, `user.deleted`, and
+  `user.signup_link.created`. The Super Admin actions are `instance.super_admin.granted` and
+  `instance.super_admin.revoked`. The auth provider actions are `instance.auth_provider.created`,
+  `instance.auth_provider.updated`, `instance.auth_provider.deleted`, and
+  `instance.auth_provider.user_link.updated`. The license and instance settings actions are
+  `instance.license.saved` and `instance.settings.updated`. The feature flag actions are
+  `instance.feature_flag.created`, `instance.feature_flag.updated`,
+  `instance.feature_flag.deleted`, `instance.feature_flag.rule.added`, and
+  `instance.feature_flag.rule.removed`. The integration actions are
+  `integration.workspace.linked`, `integration.workspace.updated`,
+  `integration.workspace.unlinked`, `integration.webhook.installed`,
+  `integration.webhook.updated`, and `integration.webhook.removed`. The proxy allowlist actions are
   `instance.proxy_allowlist.created`, `instance.proxy_allowlist.updated`, and
-  `instance.proxy_allowlist.deleted`.
+  `instance.proxy_allowlist.deleted`. The retention action is
+  `instance.audit_log_retention.updated`. The automation actions are `automation.created`,
+  `automation.updated`, `automation.enabled`, `automation.disabled`, `automation.deleted`, and
+  `automation.run_as_changed`. The export action is `audit_log.exported`.
 - **`outcome`**: The value is `success` for a change, `denied` for a refused attempt, and `failure`
-  for a failed attempt or a sign-in that OpenHands refused. See
+  for a failed attempt or a failed sign-in. See
   [Denied and Failed Attempts](#denied-and-failed-attempts) and [Sign-In](#sign-in).
-- **`actor_type`**: The value is `user` or `service_account`. It is `anonymous` for a sign-in that
-  OpenHands refused: `actor_user_id`, `actor_email`, and `actor_role` are then `null`.
+- **`actor_type`**: The value is `user` or `service_account`. It is `anonymous` for a failed
+  sign-in: `actor_user_id`, `actor_email`, and `actor_role` are then `null`. They are also `null`
+  for a change to an automation that no person made, where the value is `system` or `git_sync`. See
+  [Automations](#automations).
 - **`actor_role`**: The actor's role in the organization of the event. It is `superadmin` for a
   Super Admin who has no role there, or who acts in no organization.
 - **`auth_method`**: The value is `session` for a change made in the browser and `api_key` for a
   change made with an API key. For an API key, `metadata` holds its `api_key_id` and `api_key_name`.
-  The value is `null` for an event recorded while a person signs in, such as `org.member.joined`.
-- **`metadata`**: For a sign-in, `metadata` holds `identity_provider`. For a sign-in that OpenHands
-  refused, it also holds `reason`.
+  The value is `null` for an event recorded while a person signs in, such as `org.member.joined`,
+  for a Jira workspace that is saved when the person returns from signing in to Jira, and for a
+  change to an automation.
+- **`metadata`**: For a sign-in, `metadata` holds `identity_provider`. For a failed sign-in, it also
+  holds `reason`. For an export, it holds `format` and `filters`, the parameters that narrowed the
+  export.
+- **`request_id`**: The ID that OpenHands gave to the request that made the change. The lines that
+  OpenHands writes to its application log for that request have the same `request_id`. The value is
+  `null` for an event that server 1.113.0 or earlier recorded.
+- **`source`**: The value is `app` for an event that OpenHands recorded itself. It is
+  `automations-service` for a change to an automation, which the automation service reported. `ip`
+  and `user_agent` are then `null`. It is `keycloak` for a sign-in that failed inside Keycloak. That
+  event has Keycloak's time and IP address, and its `user_agent` is `null`.
 
 ### Narrow the List
 
@@ -442,11 +883,89 @@ curl --fail --silent --show-error --get \
   -H "Authorization: Bearer $OH_API_KEY"
 ```
 
-A renamed secret has its earlier events under its old name.
+A renamed secret has its earlier events under its old name. To follow a secret through its
+renames, see [Read the History of One Secret](#read-the-history-of-one-secret).
 
 To read the next page of a narrowed list, send `page_id` with the same parameters.
 
 OpenHands Enterprise server 1.114.0 and later accept these parameters.
+
+### Read the History of One Secret
+
+To read every event of one organization secret, send `secret_history` with the name that the secret
+has now:
+
+```bash
+curl --fail --silent --show-error --get \
+  "$OH_BASE_URL/api/organizations/$ORG_ID/audit-events" \
+  --data-urlencode "secret_history=TEAM_DEPLOY_TOKEN" \
+  -H "Authorization: Bearer $OH_API_KEY"
+```
+
+The response has the events of that secret under every name it has had. It does not have the events
+of an earlier secret that had one of those names. `target_id` is different: it lists every event
+under one name.
+
+`secret_history` works together with `page_id` and with the parameters in
+[Narrow the List](#narrow-the-list). For example, add `action=org.secret.created` and
+`outcome=success` to read only the event that created the secret.
+
+For a secret that was created before OpenHands recorded events, the response has every event under
+its name. If the secret with that name was deleted or renamed, the response does not have its
+events. Use `target_id` to read the events under a name that no secret has now.
+
+OpenHands Enterprise server 1.115.0 and later accept `secret_history`.
+
+### Read Who Created and Last Changed Each Secret
+
+Use this endpoint to read, for each organization secret, the event that created it and its newest
+change:
+
+```bash
+curl --fail --silent --show-error \
+  "$OH_BASE_URL/api/organizations/$ORG_ID/audit-events/secrets" \
+  -H "Authorization: Bearer $OH_API_KEY"
+```
+
+Authenticate as for the list of events. The response has one item for each secret:
+
+```json
+{
+  "items": [
+    {
+      "name": "TEAM_DEPLOY_TOKEN",
+      "created": {
+        "event_id": "8a1f0f5c-3f0b-4f43-9d0e-1c7f2f6a9b10",
+        "occurred_at": "2026-11-28T14:02:11.120394Z",
+        "action": "org.secret.created",
+        "actor_email": "admin@example.com",
+        "target_id": "TEAM_SERVICE_TOKEN"
+      },
+      "last_changed": {
+        "event_id": "5c0e7c1e-6f0a-4f0e-9a39-2f1d6c1b8a44",
+        "occurred_at": "2026-12-08T16:48:12.345678Z",
+        "action": "org.secret.updated",
+        "actor_email": "admin@example.com",
+        "target_id": "TEAM_DEPLOY_TOKEN"
+      }
+    }
+  ]
+}
+```
+
+This example shows five fields of each event. The response has every field of an event in the list.
+
+- **`name`**: The name that the secret has now.
+- **`created`**: The `org.secret.created` event of the secret. It can have an earlier name of the
+  secret as its `target_id`. It is `null` when the Audit Log has no such event, for example for a
+  secret that was created before OpenHands recorded events.
+- **`last_changed`**: The newest event of the secret with the outcome `success`. For a secret that
+  was not changed after its creation, it is the same event as `created`.
+
+The response has the secrets that the Audit Log shows to exist. A secret with no event is not in
+the response.
+
+OpenHands Enterprise server 1.115.0 and later have this endpoint.
 
 ### Read the Events of the Instance
 
@@ -475,7 +994,169 @@ This endpoint accepts the parameters in [Narrow the List](#narrow-the-list) and 
 | `instance_only=true` | The events that belong to no organization. |
 | `actor_role` | The events whose actor had that role, such as `superadmin`. |
 
-Both endpoints return `403` while the Audit Log is turned off.
+This endpoint does not accept `secret_history`.
+
+All of these endpoints return `403` while the Audit Log is turned off.
+
+### Export the Events Through the API
+
+To get every event that matches in one response, add `/export` to either endpoint and set `format`
+to `csv` or `ndjson`:
+
+```bash
+curl --fail --silent --show-error --get \
+  "$OH_BASE_URL/api/organizations/$ORG_ID/audit-events/export" \
+  --data-urlencode "format=ndjson" \
+  --data-urlencode "occurred_at__gte=2026-12-01T00:00:00Z" \
+  -H "Authorization: Bearer $OH_API_KEY" \
+  --output audit-log.ndjson
+```
+
+The response is the file that [Export the Events](#export-the-events) describes: the newest events
+first, and at most 500,000 events.
+
+- **`format`**: Required. OpenHands answers `422` without it.
+- **Filters**: `/api/organizations/$ORG_ID/audit-events/export` accepts the parameters in
+  [Narrow the List](#narrow-the-list). `/api/admin/audit-events/export` also accepts `org_id`,
+  `instance_only`, and `actor_role`. Neither endpoint uses `limit` or `page_id`.
+- **Access**: Each export endpoint needs the same API key as its list endpoint, and returns `403`
+  while the Audit Log is turned off.
+
+Each request is recorded as an `audit_log.exported` event. See
+[Audit Log Exports](#audit-log-exports).
+
+OpenHands Enterprise server 1.115.0 and later have these endpoints.
+
+## Send Events to a SIEM
+
+OpenHands also writes every event to the standard output of the application, as one line of JSON.
+Use your log agent to collect these lines and send them to your SIEM. OpenHands writes them whether
+or not `Enable Audit Log (beta)` is on.
+
+The lines hold the events in [Recorded Events](#recorded-events).
+
+### Find the Events
+
+The events are in the output of these containers:
+
+| Installation | Containers |
+| --- | --- |
+| Kubernetes (Helm) | `openhands`, `openhands-integrations`, and `openhands-mcp`, in the pods of the Deployments with the same names. |
+| Docker Compose | The container of the `app` service. |
+| VM | The same containers as on Kubernetes. See [Log Collection](/enterprise/vm-install/log-collection) for the log files on the VM. |
+
+The same output has the application log. An audit event is a line whose `log_type` is `audit`. This
+example is formatted for reading. OpenHands writes each event on one line.
+
+```json
+{
+  "message": "audit_event",
+  "severity": "INFO",
+  "module": "audit_service",
+  "funcName": "record_audit_event",
+  "lineno": 303,
+  "log_type": "audit",
+  "event_id": "5c0e7c1e-6f0a-4f0e-9a39-2f1d6c1b8a44",
+  "occurred_at": "2026-12-08T16:48:12.345678+00:00",
+  "action": "org.secret.updated",
+  "category": "secret",
+  "outcome": "success",
+  "org_id": "7a1b6f0e-3c52-4d1e-8b9a-5e2f4c6d8a10",
+  "org_name": "Acme",
+  "actor_type": "user",
+  "actor_user_id": "0b6f1f5e-2a43-4c0c-8f8e-7d5b9a1c2e30",
+  "actor_email": "admin@example.com",
+  "actor_role": "admin",
+  "auth_method": "session",
+  "target_type": "org_secret",
+  "target_id": "TEAM_DEPLOY_TOKEN",
+  "target_name": "TEAM_DEPLOY_TOKEN",
+  "changes": [
+    {
+      "field": "name",
+      "old": "TEAM_SERVICE_TOKEN",
+      "new": "TEAM_DEPLOY_TOKEN"
+    },
+    { "field": "description" }
+  ],
+  "metadata": {},
+  "ip": "203.0.113.24",
+  "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+  "request_id": "3f0c7a52b1e94d8e9a6c2f4b7d1e8a90",
+  "source": "app",
+  "ts": "2026-12-08T16:48:12.346012+00:00"
+}
+```
+
+| Field | Holds |
+| --- | --- |
+| `log_type` | `audit` for every audit event. |
+| `message` | `audit_event` for every audit event. |
+| `ts` | The time when OpenHands wrote the line. `occurred_at` is the time of the event. |
+| `severity`, `module`, `funcName`, `lineno` | Fields that every line of the application log has. They do not describe the event. |
+| `org_id`, `org_name` | The organization of the event. See [Read the Events of the Instance](#read-the-events-of-the-instance). |
+| The other fields | The same values as in the API response. See [Read Events Through the API](#read-events-through-the-api). |
+
+`ip` has the address that the `IP address` column shows. See
+[View the Audit Log](#view-the-audit-log).
+
+### Collect the Events
+
+1. Make a change that the Audit Log records. For example, edit the description of an organization
+   secret.
+2. Confirm that the output has the event. This check needs `jq`.
+
+   On Kubernetes:
+
+   ```bash
+   kubectl logs -n openhands -l app=openhands -c openhands \
+     --since=10m --tail=-1 \
+     | jq -R -c 'fromjson? | select(.log_type == "audit")'
+   ```
+
+   On Docker Compose:
+
+   ```bash
+   docker compose logs --no-log-prefix --since 10m app \
+     | jq -R -c 'fromjson? | select(.log_type == "audit")'
+   ```
+
+3. Configure your log agent to read the output of the containers, parse each line as JSON, and keep
+   the lines whose `log_type` is `audit`. For example, this Fluent Bit configuration reads the pods
+   in the `openhands` namespace and keeps the audit events. The `json` parser is in the
+   `parsers.conf` file that comes with Fluent Bit.
+
+   ```ini
+   [INPUT]
+       Name              tail
+       Path              /var/log/containers/openhands*_openhands_*.log
+       multiline.parser  cri
+       Tag               openhands.*
+
+   [FILTER]
+       Name          parser
+       Match         openhands.*
+       Key_Name      log
+       Parser        json
+       Reserve_Data  On
+
+   [FILTER]
+       Name   grep
+       Match  openhands.*
+       Regex  log_type ^audit$
+   ```
+
+4. Add the output of your log agent that sends the events to your SIEM.
+
+When you set up your SIEM, note the following:
+
+- OpenHands writes the line before it saves the event. If OpenHands cannot save an event, the line
+  is the only record of it.
+- OpenHands can write the same event twice, for example when a request is retried. Both lines have
+  the same `event_id`, so use it to remove duplicates.
+- The log level of the application does not turn these lines off.
+- `Audit Log retention (days)` does not apply to the lines that you collect. Set their retention in
+  your SIEM.
 
 ## Related Pages
 
