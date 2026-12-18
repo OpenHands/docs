@@ -39,6 +39,7 @@ the switch is on, so the pages also show changes made before you turned it on.
 | --- | :---: | :---: | :---: |
 | Open `Settings > Audit Log` | No | Yes | No |
 | Read an organization's events through the API | No | Yes | No |
+| See `Created by`, `Last changed`, and `View history` on `Settings > Secrets` | No | Yes | No |
 | Open `Super Admin Dashboard > Audit Log` | No | No | Yes |
 | Read the events of the instance through the API | No | No | Yes |
 
@@ -98,6 +99,43 @@ the address from your browser. They must have the same organization selected. `F
 days in the viewer's own time zone, so a person in another time zone can see a different range.
 
 OpenHands Enterprise server 1.114.0 and later have the filters.
+
+### See the History of One Secret
+
+To see every event of one organization secret:
+
+1. Open `Settings > Secrets`.
+2. Under `Organization secrets`, select `View history` on the secret.
+
+`Settings > Audit Log` opens with the events of that secret only. A `Target` filter above the list
+shows the secret's name. Select it to remove the filter.
+
+The list follows the secret through its renames. It has the events from before a rename, back to
+`Created org secret`. It does not have the events of an earlier secret that had the same name and
+was deleted or renamed.
+
+A line above the list says who created the secret and who last replaced its value. For example:
+
+```text
+TEAM_DEPLOY_TOKEN was created by admin@example.com on Nov 28, 2026, 2:02 PM. Its value was last
+replaced by owner@example.com on Dec 1, 2026, 8:31 PM.
+```
+
+The line can also say:
+
+| Line | Meaning |
+| --- | --- |
+| `The audit log does not show who created TEAM_DEPLOY_TOKEN.` | The Audit Log has no `Created org secret` event for the secret. For example, the secret was created before OpenHands recorded events. |
+| `No replacement of its value is recorded.` | The Audit Log has no `Replaced org secret value` event for the secret. |
+
+The other filters work together with the history. For example, set `Outcome` to `Denied` to see
+only the refused attempts to change the secret.
+
+See [Organization Secrets](#organization-secrets) for the events of a secret, and
+[See Who Created or Changed an Organization Secret](/enterprise/secrets-management#see-who-created-or-changed-an-organization-secret)
+for the columns on `Settings > Secrets`.
+
+OpenHands Enterprise server 1.115.0 and later have `View history` and the history of one secret.
 
 ### Export the Events
 
@@ -682,11 +720,89 @@ curl --fail --silent --show-error --get \
   -H "Authorization: Bearer $OH_API_KEY"
 ```
 
-A renamed secret has its earlier events under its old name.
+A renamed secret has its earlier events under its old name. To follow a secret through its
+renames, see [Read the History of One Secret](#read-the-history-of-one-secret).
 
 To read the next page of a narrowed list, send `page_id` with the same parameters.
 
 OpenHands Enterprise server 1.114.0 and later accept these parameters.
+
+### Read the History of One Secret
+
+To read every event of one organization secret, send `secret_history` with the name that the secret
+has now:
+
+```bash
+curl --fail --silent --show-error --get \
+  "$OH_BASE_URL/api/organizations/$ORG_ID/audit-events" \
+  --data-urlencode "secret_history=TEAM_DEPLOY_TOKEN" \
+  -H "Authorization: Bearer $OH_API_KEY"
+```
+
+The response has the events of that secret under every name it has had. It does not have the events
+of an earlier secret that had one of those names. `target_id` is different: it lists every event
+under one name.
+
+`secret_history` works together with `page_id` and with the parameters in
+[Narrow the List](#narrow-the-list). For example, add `action=org.secret.created` and
+`outcome=success` to read only the event that created the secret.
+
+For a secret that was created before OpenHands recorded events, the response has every event under
+its name. If the secret with that name was deleted or renamed, the response does not have its
+events. Use `target_id` to read the events under a name that no secret has now.
+
+OpenHands Enterprise server 1.115.0 and later accept `secret_history`.
+
+### Read Who Created and Last Changed Each Secret
+
+Use this endpoint to read, for each organization secret, the event that created it and its newest
+change:
+
+```bash
+curl --fail --silent --show-error \
+  "$OH_BASE_URL/api/organizations/$ORG_ID/audit-events/secrets" \
+  -H "Authorization: Bearer $OH_API_KEY"
+```
+
+Authenticate as for the list of events. The response has one item for each secret:
+
+```json
+{
+  "items": [
+    {
+      "name": "TEAM_DEPLOY_TOKEN",
+      "created": {
+        "event_id": "8a1f0f5c-3f0b-4f43-9d0e-1c7f2f6a9b10",
+        "occurred_at": "2026-11-28T14:02:11.120394Z",
+        "action": "org.secret.created",
+        "actor_email": "admin@example.com",
+        "target_id": "TEAM_SERVICE_TOKEN"
+      },
+      "last_changed": {
+        "event_id": "5c0e7c1e-6f0a-4f0e-9a39-2f1d6c1b8a44",
+        "occurred_at": "2026-12-08T16:48:12.345678Z",
+        "action": "org.secret.updated",
+        "actor_email": "admin@example.com",
+        "target_id": "TEAM_DEPLOY_TOKEN"
+      }
+    }
+  ]
+}
+```
+
+This example shows five fields of each event. The response has every field of an event in the list.
+
+- **`name`**: The name that the secret has now.
+- **`created`**: The `org.secret.created` event of the secret. It can have an earlier name of the
+  secret as its `target_id`. It is `null` when the Audit Log has no such event, for example for a
+  secret that was created before OpenHands recorded events.
+- **`last_changed`**: The newest event of the secret with the outcome `success`. For a secret that
+  was not changed after its creation, it is the same event as `created`.
+
+The response has the secrets that the Audit Log shows to exist. A secret with no event is not in
+the response.
+
+OpenHands Enterprise server 1.115.0 and later have this endpoint.
 
 ### Read the Events of the Instance
 
@@ -715,7 +831,9 @@ This endpoint accepts the parameters in [Narrow the List](#narrow-the-list) and 
 | `instance_only=true` | The events that belong to no organization. |
 | `actor_role` | The events whose actor had that role, such as `superadmin`. |
 
-Both endpoints return `403` while the Audit Log is turned off.
+This endpoint does not accept `secret_history`.
+
+All of these endpoints return `403` while the Audit Log is turned off.
 
 ### Export the Events Through the API
 
