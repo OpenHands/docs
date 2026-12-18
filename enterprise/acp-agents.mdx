@@ -82,6 +82,105 @@ For Gemini CLI or Pi, check whether the preset is available on your selected
 backend. Follow the provider setup in [ACP Agents](/openhands/usage/agent-canvas/acp-agents).
 For a custom command, make sure it runs inside the sandbox selected by the profile.
 
+## Run Pi or Codex with a Command Wrapper
+
+Use a wrapper when you need to configure the client's model or register an MCP server before its ACP
+adapter starts. Add the executable wrapper and its adapter to a
+[custom sandbox image](/enterprise/custom-sandbox-images/building-custom-images). Use an absolute
+path in the image, such as `/usr/local/bin/pi-with-team-mcp`. Set the file's executable bit when
+you build the image, for example with `COPY --chmod=755` in its Dockerfile.
+
+1. Open `Settings > Agent Profiles` and create or edit a personal ACP profile. Choose `Custom` and
+   enter the wrapper's path in `Command`. The field accepts an executable path and arguments. Put
+   shell setup in the wrapper.
+2. In `Sandbox spec`, choose the spec that uses your image. Save the MCP bearer token as
+   `TEAM_MCP_TOKEN` in `Settings > Secrets` and select it in the profile's `Secrets` along with the
+   provider credential for your client.
+3. Save the profile. Select it in a new conversation or a supported prompt automation that runs as
+   you. Ask the agent to call a tool from the configured MCP server and check the result.
+
+Send setup output to stderr and use `exec` to hand off to the adapter. ACP uses stdout for protocol
+messages. In both examples, replace `https://mcp.example.com/mcp` with your server's HTTPS MCP
+endpoint. If the endpoint uses a private certificate authority, configure the client runtime to trust
+that CA.
+
+<Tabs>
+  <Tab title="Pi">
+    Install the [Pi CLI](https://docs.pi.dev/latest/cli#mcp-commands) with support for `pi mcp add` and
+    the [Pi ACP adapter](https://github.com/svkozak/pi-acp) in the image. Configure Pi's model provider
+    and select any provider secret it needs in the profile. Save this wrapper as
+    `/usr/local/bin/pi-with-team-mcp` and enter that path in `Command`.
+
+    ```sh
+    #!/bin/sh
+    set -eu
+
+    : "${TEAM_MCP_TOKEN:?Select the TEAM_MCP_TOKEN secret in the Agent Profile}"
+    pi mcp add team-docs \
+      --url https://mcp.example.com/mcp \
+      --bearer-token-env-var TEAM_MCP_TOKEN \
+      --exposure direct >&2
+
+    exec pi-acp "$@"
+    ```
+  </Tab>
+  <Tab title="Codex">
+    Install the [Codex ACP adapter](https://github.com/agentclientprotocol/codex-acp) in the image.
+    Save your OpenAI API key as `OPENAI_API_KEY` and select it in the profile. Save this wrapper as
+    `/usr/local/bin/codex-with-team-mcp` and enter that path in `Command`.
+
+    The wrapper manages its own `CODEX_HOME`. Replace `gpt-5.5` with a model your OpenAI project can
+    use. See [Codex configuration](https://learn.chatgpt.com/docs/config-file/config-reference).
+
+    ```sh
+    #!/bin/sh
+    set -eu
+
+    : "${OPENAI_API_KEY:?Select the OPENAI_API_KEY secret in the Agent Profile}"
+    : "${TEAM_MCP_TOKEN:?Select the TEAM_MCP_TOKEN secret in the Agent Profile}"
+
+    umask 077
+    export CODEX_HOME="$HOME/.codex-team-mcp"
+    mkdir -p "$CODEX_HOME"
+    config=$(mktemp "$CODEX_HOME/config.toml.XXXXXX")
+    cat > "$config" <<'TOML'
+    model = "gpt-5.5"
+    model_provider = "openai_api"
+
+    [model_providers.openai_api]
+    name = "OpenAI API"
+    base_url = "https://api.openai.com/v1"
+    env_key = "OPENAI_API_KEY"
+    wire_api = "responses"
+    requires_openai_auth = false
+
+    [mcp_servers.team_docs]
+    url = "https://mcp.example.com/mcp"
+    bearer_token_env_var = "TEAM_MCP_TOKEN"
+    TOML
+    mv "$config" "$CODEX_HOME/config.toml"
+
+    exec codex-acp "$@"
+    ```
+  </Tab>
+</Tabs>
+
+### Deliver the Pi MCP Token Through Secret Proxy
+
+To use [Secret Proxy](/enterprise/secrets-management/secret-proxy), select
+`Deliver through the secret proxy` when saving `TEAM_MCP_TOKEN`. Add the MCP
+server's hostname to `Approved hosts` and select a proxy-enabled Sandbox Spec
+in the Agent Profile. The server must be reachable through the proxy.
+
+Configure the sandbox's Node.js runtime to use its HTTPS proxy and trust the
+proxy's CA. With a [Node.js version that supports environment proxy settings](https://nodejs.org/learn/http/enterprise-network-configuration),
+set `NODE_USE_ENV_PROXY=1` and point `NODE_EXTRA_CA_CERTS` to the proxy's
+public CA certificate if Node.js needs it.
+
+Use the same script and secret name. Pi sends the placeholder in the
+`Authorization` header, and Secret Proxy substitutes the saved bearer token
+for the approved host.
+
 ## Verify a Conversation
 
 1. Open a new conversation in Canvas on your Enterprise backend. In the launcher,
