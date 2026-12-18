@@ -19,9 +19,10 @@ Super Admins read the events of every organization, and the events that belong t
 
 The Audit Log records changes to [organization secrets](/enterprise/secrets-management), to the
 organization's members and invitations, to the organization itself and its settings, to budgets, to
-Jira workspace links and Git provider webhooks, and to the proxy allowlist. It records changes to
-users, Super Admins, auth providers, the license, instance settings, and feature flags. It also
-records sign-ins, sign-outs, and password changes. See [Recorded Events](#recorded-events).
+automations, to Jira workspace links and Git provider webhooks, and to the proxy allowlist. It
+records changes to users, Super Admins, auth providers, the license, instance settings, and feature
+flags. It also records sign-ins, sign-outs, and password changes. See
+[Recorded Events](#recorded-events).
 
 You can download the events as a CSV or NDJSON file. See [Export the Events](#export-the-events).
 
@@ -63,13 +64,14 @@ The page lists the newest events first. Select `Load more` to see the next 50 ev
 | Column | Shows |
 | --- | --- |
 | `Time` | When the change was made, in your browser's time zone. |
-| `Actor` | The email address of the person who made the change, and their role in the organization at that time. A Super Admin who has no role in the organization shows `Super Admin`. A sign-in that OpenHands refused shows `Not signed in`. |
+| `Actor` | The email address of the person who made the change, and their role in the organization at that time. A Super Admin who has no role in the organization shows `Super Admin`. A sign-in that OpenHands refused shows `Not signed in`. A change to an automation that no person made shows `System` or `Git Sync`. |
 | `Action` | What happened, such as `Updated org secret`, with a summary of what changed. For a sign-in, the summary names the identity provider. An attempt that did not go through has a `Denied` or `Failure` badge. |
 | `Target` | The item that was changed, such as the secret's name. |
 | `IP address` | The address the request came from. |
 
 Depending on how your installation forwards client addresses, `IP address` can show your ingress or
-load balancer instead of the person's own address.
+load balancer instead of the person's own address. A change to an automation has no IP address. See
+[Automations](#automations).
 
 OpenHands keeps events indefinitely. You cannot edit or delete them from OpenHands, and an event
 keeps the actor's email address and IP address after that user is deleted.
@@ -331,6 +333,48 @@ and records nothing. The first save of an organization's budget shows each setti
 value.
 
 OpenHands Enterprise server 1.114.0 and later record the events in [Budgets](#budgets).
+
+### Automations
+
+The automation service reports each change to an [automation](/enterprise/automations), and
+OpenHands records it in the Audit Log of the automation's organization.
+
+| Action | Recorded when | Summary |
+| --- | --- | --- |
+| `Created automation` | An automation is created. | None. |
+| `Updated automation` | An automation is edited. | The name of each setting that changed, such as `name changed` or `trigger changed`. |
+| `Enabled automation` | An automation is turned on. | None. |
+| `Disabled automation` | An automation is turned off. | None. |
+| `Deleted automation` | An automation is deleted. | None. |
+| `Changed automation run-as account` | An Owner or Admin changes who the automation runs as: a [service account](/enterprise/automations/service-accounts), or themselves. | None. |
+
+`Target` is the automation's name.
+
+`Actor` is the person or the service account that made the change. Two kinds of change have no
+person, and show one of these instead:
+
+| Actor | The change was made by |
+| --- | --- |
+| `System` | OpenHands itself. For example, it turns off an automation whose runs keep failing. |
+| `Git Sync` | [Git Sync](/openhands/usage/agent-canvas/git-sync), which read the change from the organization's repository. |
+
+An automation event differs from the other events in these ways:
+
+- `IP address` is empty, and the event has no browser.
+- `Updated automation` names each changed setting as the automation service stores it. The Audit Log
+  never records an old or a new value of an automation, so a prompt cannot appear in it.
+- A save that edits an automation and also turns it on or off is one `Updated automation` event. Its
+  summary lists `enabled`.
+- A run-as change also turns the automation off. That is part of the same event.
+- The event appears up to 10 seconds after the change. While OpenHands cannot be reached, the
+  automation service keeps the event and sends it later. Such an event shows above the events that
+  were recorded in the meantime, with the time of the change.
+
+The Audit Log records changes to an automation, not its runs. It does not record an automation
+draft. It records the automation that you create from the draft.
+
+OpenHands Enterprise server 1.115.0 and later, with automation service 1.43.0 and later, record the
+events in [Automations](#automations). Changes from before the upgrade are not recorded.
 
 ### Sign-In
 
@@ -674,21 +718,29 @@ The response lists the newest events first:
   `integration.workspace.unlinked`, `integration.webhook.installed`,
   `integration.webhook.updated`, and `integration.webhook.removed`. The proxy allowlist actions are
   `instance.proxy_allowlist.created`, `instance.proxy_allowlist.updated`, and
-  `instance.proxy_allowlist.deleted`. The export action is `audit_log.exported`.
+  `instance.proxy_allowlist.deleted`. The automation actions are `automation.created`,
+  `automation.updated`, `automation.enabled`, `automation.disabled`, `automation.deleted`, and
+  `automation.run_as_changed`. The export action is `audit_log.exported`.
 - **`outcome`**: The value is `success` for a change, `denied` for a refused attempt, and `failure`
   for a failed attempt or a sign-in that OpenHands refused. See
   [Denied and Failed Attempts](#denied-and-failed-attempts) and [Sign-In](#sign-in).
 - **`actor_type`**: The value is `user` or `service_account`. It is `anonymous` for a sign-in that
-  OpenHands refused: `actor_user_id`, `actor_email`, and `actor_role` are then `null`.
+  OpenHands refused: `actor_user_id`, `actor_email`, and `actor_role` are then `null`. They are also
+  `null` for a change to an automation that no person made, where the value is `system` or
+  `git_sync`. See [Automations](#automations).
 - **`actor_role`**: The actor's role in the organization of the event. It is `superadmin` for a
   Super Admin who has no role there, or who acts in no organization.
 - **`auth_method`**: The value is `session` for a change made in the browser and `api_key` for a
   change made with an API key. For an API key, `metadata` holds its `api_key_id` and `api_key_name`.
   The value is `null` for an event recorded while a person signs in, such as `org.member.joined`,
-  and for a Jira workspace that is saved when the person returns from signing in to Jira.
+  for a Jira workspace that is saved when the person returns from signing in to Jira, and for a
+  change to an automation.
 - **`metadata`**: For a sign-in, `metadata` holds `identity_provider`. For a sign-in that OpenHands
   refused, it also holds `reason`. For an export, it holds `format` and `filters`, the parameters
   that narrowed the export.
+- **`source`**: The value is `app` for an event that OpenHands recorded itself. It is
+  `automations-service` for a change to an automation, which the automation service reported. `ip`
+  and `user_agent` are then `null`.
 
 ### Narrow the List
 
