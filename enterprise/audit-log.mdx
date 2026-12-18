@@ -15,13 +15,14 @@ Use the Audit Log to see who changed what in an organization, when, and from whe
 change is one event. It names the person who made the change, their role, the item they changed,
 and the address the request came from. Admins and Owners read the events on `Settings > Audit Log`.
 Super Admins read the events of every organization, and the events that belong to none, on
-`Super Admin Dashboard > Audit Log`.
+`Super Admin Dashboard > Audit Log`. To collect the events in your own system, see
+[Send Events to a SIEM](#send-events-to-a-siem).
 
 The Audit Log records changes to [organization secrets](/enterprise/secrets-management), to the
 organization's members and invitations, to the organization itself and its settings, to budgets, to
-automations, to Jira workspace links and Git provider webhooks, and to the proxy allowlist. It
-records changes to users, Super Admins, auth providers, the license, instance settings, and feature
-flags. It also records sign-ins, sign-outs, and password changes. See
+API keys and service accounts, to automations, to Jira workspace links and Git provider webhooks,
+and to the proxy allowlist. It records changes to users, Super Admins, auth providers, the license,
+instance settings, and feature flags. It also records sign-ins, sign-outs, and password changes. See
 [Recorded Events](#recorded-events).
 
 You can download the events as a CSV or NDJSON file. See [Export the Events](#export-the-events).
@@ -69,12 +70,27 @@ The page lists the newest events first. Select `Load more` to see the next 50 ev
 | `Target` | The item that was changed, such as the secret's name. |
 | `IP address` | The address the request came from. |
 
-Depending on how your installation forwards client addresses, `IP address` can show your ingress or
-load balancer instead of the person's own address. A change to an automation has no IP address. See
-[Automations](#automations).
+The address in `IP address` depends on your installation:
 
-OpenHands keeps events indefinitely. You cannot edit or delete them from OpenHands, and an event
-keeps the actor's email address and IP address after that user is deleted.
+| Installation | `IP address` shows |
+| --- | --- |
+| Kubernetes (Helm) | The address of your ingress controller. To record the person's address, set `env.FORWARDED_ALLOW_IPS` in your Helm values to the addresses of your ingress controller. Read [Client IP Addresses](https://github.com/OpenHands/OpenHands-Cloud/blob/main/charts/openhands/README.md#client-ip-addresses) in the chart README first. |
+| Docker Compose | The address that connects to OpenHands. That is the person's address, or the address of a load balancer or tunnel that you run in front of OpenHands. Docker Desktop and rootless Podman show a gateway address of the Docker network instead, and so does a browser on the Docker host. OpenHands Enterprise server 1.113.0 and earlier show the address of the `proxy` container. |
+| VM | An address of the VM, not the person's address. |
+
+A change to an automation has no IP address. See [Automations](#automations).
+
+OpenHands keeps events for 365 days and then deletes them. To change the number of days, a Super
+Admin sets `Audit Log retention (days)` on `Super Admin Dashboard > Instance Settings`, from 1 to
+3650. `Settings > Audit Log` shows how long events are kept. After you lower the number, OpenHands
+deletes the older events at its next daily maintenance run, and you cannot restore them. A Docker
+Compose installation does not run that maintenance, so it keeps all events.
+
+You cannot edit events, and you cannot delete them in another way. An event keeps the actor's email
+address and IP address after that user is deleted.
+
+OpenHands Enterprise server 1.114.0 and later delete events and have the setting. Earlier versions
+keep all events.
 
 ### Filter the Events
 
@@ -238,7 +254,7 @@ such as changes to personal secrets or MCP servers.
 `Target` is the secret's name. After a rename, it is the new name.
 
 `delivery` and `proxy_hosts` show the `Deliver through the secret proxy` and `Approved hosts`
-settings of the secret. OpenHands Enterprise server 1.113.0 and later record them. Earlier versions
+settings of the secret. OpenHands Enterprise server 1.114.0 and later record them. Earlier versions
 do not record how a secret is delivered.
 
 The Audit Log never records a secret's value or the text of its description.
@@ -287,7 +303,7 @@ organization that it changes: adding a user, changing a member's role, suspendin
 removing a member, and suspending or resuming the organization. `Actor` is the Super Admin. Saving
 the status that the organization already has records nothing.
 
-OpenHands Enterprise server 1.113.0 and later record the events in
+OpenHands Enterprise server 1.114.0 and later record the events in
 [Members and Invitations](#members-and-invitations) and [Organizations](#organizations).
 
 OpenHands Enterprise server 1.115.0 and later record the changes that a Super Admin makes from the
@@ -333,6 +349,48 @@ and records nothing. The first save of an organization's budget shows each setti
 value.
 
 OpenHands Enterprise server 1.114.0 and later record the events in [Budgets](#budgets).
+
+### API Keys
+
+| Action | Recorded when | Summary |
+| --- | --- | --- |
+| `Created API key` | A person creates an OpenHands API key on `Settings > API Keys` or through the API. Signing in from the OpenHands CLI with `openhands login` also creates a key. | `token_role` with the key's access level, such as `full_access`. Also `expires_at`, when the key has an expiry time. |
+| `Deleted API key` | A person deletes an OpenHands API key. | None. |
+| `Rotated LLM key` | A person refreshes their LLM API key. | None. |
+
+`Target` is the key's name. A key with no name shows its ID. For `Rotated LLM key`, `Target` is
+`byor` for the `LLM API Key` on `Settings > API Keys`, and `managed` for the LLM key that OpenHands
+manages for the person in the organization.
+
+The event goes to the Audit Log of the organization that the key is bound to. A key for `All orgs`
+goes to the organization that the person has selected at that time.
+
+The Audit Log never records a key. It does not record a key that the provision-user API returns, or
+a key that OpenHands creates for its own use.
+
+### Service Accounts
+
+| Action | Recorded when | Summary |
+| --- | --- | --- |
+| `Created service account` | An Admin or Owner creates a [service account](/enterprise/automations/service-accounts). | None. |
+| `Renamed service account` | The service account's name changes. | `name: OLD_NAME → NEW_NAME`. |
+| `Disabled service account` | The service account is disabled. | None. |
+| `Enabled service account` | The service account is enabled again. | None. |
+| `Deleted service account` | The service account is deleted. | None. |
+| `Set service account secret` | A secret of the service account is created or replaced. | The secret's name, such as `DEPLOY_TOKEN changed`. |
+| `Deleted service account secret` | A secret of the service account is deleted. | The secret's name. |
+| `Set service account Git connection` | The service account's Git connection is created or replaced. | The old and new value of each setting that changed: `provider`, `host`, `github_app_id`, and `github_installation_id`. |
+| `Deleted service account Git connection` | The service account's Git connection is removed. | The values the connection had. |
+
+`Target` is the service account's name. After a rename, it is the new name.
+
+A rename to the name that the service account already has records nothing. Removing a Git
+connection that does not exist records nothing.
+
+The Audit Log never records a secret's value, a token, or a private key.
+
+OpenHands Enterprise server 1.114.0 and later record the events in [API Keys](#api-keys) and
+[Service Accounts](#service-accounts).
 
 ### Automations
 
@@ -600,6 +658,20 @@ OpenHands Enterprise server 1.114.0 and later record these events with no organi
 versions recorded them in the Audit Log of the organization that the Super Admin had selected at
 the time. Those events stay there, and that organization's Admins and Owners still see them.
 
+### Audit Log Retention
+
+OpenHands records an event when a Super Admin changes `Audit Log retention (days)` on
+`Super Admin Dashboard > Instance Settings`. The event belongs to no organization. It shows under
+`Instance` on `Super Admin Dashboard > Audit Log`, and no organization's Audit Log shows it.
+
+| Action | Recorded when | Summary |
+| --- | --- | --- |
+| `Changed Audit Log retention` | A Super Admin saves a different number of days. | The old and new number of days, such as `audit_log_retention_days: 365 → 30`. |
+
+`Target` is `Audit log retention`. Saving the same number of days records nothing.
+
+OpenHands Enterprise server 1.114.0 and later record this event.
+
 ### Audit Log Exports
 
 OpenHands records an event each time a person exports an Audit Log, from the page or through the
@@ -640,7 +712,7 @@ role, or with `Super Admin` when that person is a Super Admin. OpenHands does no
 by someone who is not signed in, a request that an API key's access level does not allow, or an
 attempt to change the proxy allowlist.
 
-OpenHands Enterprise server 1.113.0 and later record these attempts.
+OpenHands Enterprise server 1.114.0 and later record these attempts.
 
 ## Read Events Through the API
 
@@ -686,6 +758,7 @@ The response lists the newest events first:
       "metadata": {},
       "ip": "203.0.113.24",
       "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+      "request_id": "3f0c7a52b1e94d8e9a6c2f4b7d1e8a90",
       "source": "app"
     }
   ],
@@ -703,7 +776,12 @@ The response lists the newest events first:
   `org.invitation.revoked`, `org.invitation.accepted`, and `user.provisioned`. The organization
   actions are `org.created`, `org.updated`, `org.status_changed`, `org.deleted`,
   `org.git_claim.added`, and `org.git_claim.removed`. The budget actions are `org.budget.updated`,
-  `org.budget.override.set`, and `org.budget.override.removed`. The sign-in actions are
+  `org.budget.override.set`, and `org.budget.override.removed`. The API key actions are
+  `api_key.created`, `api_key.deleted`, and `llm_key.rotated`. The service account actions are
+  `service_account.created`, `service_account.renamed`, `service_account.disabled`,
+  `service_account.enabled`, `service_account.deleted`, `service_account.secret.set`,
+  `service_account.secret.deleted`, `service_account.git_connection.set`, and
+  `service_account.git_connection.deleted`. The sign-in actions are
   `auth.login.succeeded`, `auth.login.failed`, `auth.logout`, and `auth.password.set`. The user
   actions are `user.created`, `user.enabled`, `user.disabled`, `user.deleted`, and
   `user.signup_link.created`. The Super Admin actions are `instance.super_admin.granted` and
@@ -718,7 +796,8 @@ The response lists the newest events first:
   `integration.workspace.unlinked`, `integration.webhook.installed`,
   `integration.webhook.updated`, and `integration.webhook.removed`. The proxy allowlist actions are
   `instance.proxy_allowlist.created`, `instance.proxy_allowlist.updated`, and
-  `instance.proxy_allowlist.deleted`. The automation actions are `automation.created`,
+  `instance.proxy_allowlist.deleted`. The retention action is
+  `instance.audit_log_retention.updated`. The automation actions are `automation.created`,
   `automation.updated`, `automation.enabled`, `automation.disabled`, `automation.deleted`, and
   `automation.run_as_changed`. The export action is `audit_log.exported`.
 - **`outcome`**: The value is `success` for a change, `denied` for a refused attempt, and `failure`
@@ -738,6 +817,9 @@ The response lists the newest events first:
 - **`metadata`**: For a sign-in, `metadata` holds `identity_provider`. For a sign-in that OpenHands
   refused, it also holds `reason`. For an export, it holds `format` and `filters`, the parameters
   that narrowed the export.
+- **`request_id`**: The ID that OpenHands gave to the request that made the change. The lines that
+  OpenHands writes to its application log for that request have the same `request_id`. The value is
+  `null` for an event that server 1.113.0 or earlier recorded.
 - **`source`**: The value is `app` for an event that OpenHands recorded itself. It is
   `automations-service` for a change to an automation, which the automation service reported. `ip`
   and `user_agent` are then `null`.
@@ -915,6 +997,137 @@ Each request is recorded as an `audit_log.exported` event. See
 [Audit Log Exports](#audit-log-exports).
 
 OpenHands Enterprise server 1.115.0 and later have these endpoints.
+
+## Send Events to a SIEM
+
+OpenHands also writes every event to the standard output of the application, as one line of JSON.
+Use your log agent to collect these lines and send them to your SIEM. OpenHands writes them whether
+or not `Enable Audit Log (beta)` is on.
+
+The lines hold the events in [Recorded Events](#recorded-events).
+
+### Find the Events
+
+The events are in the output of these containers:
+
+| Installation | Containers |
+| --- | --- |
+| Kubernetes (Helm) | `openhands`, `openhands-integrations`, and `openhands-mcp`, in the pods of the Deployments with the same names. |
+| Docker Compose | The container of the `app` service. |
+| VM | The same containers as on Kubernetes. See [Log Collection](/enterprise/vm-install/log-collection) for the log files on the VM. |
+
+The same output has the application log. An audit event is a line whose `log_type` is `audit`. This
+example is formatted for reading. OpenHands writes each event on one line.
+
+```json
+{
+  "message": "audit_event",
+  "severity": "INFO",
+  "module": "audit_service",
+  "funcName": "record_audit_event",
+  "lineno": 303,
+  "log_type": "audit",
+  "event_id": "5c0e7c1e-6f0a-4f0e-9a39-2f1d6c1b8a44",
+  "occurred_at": "2026-12-08T16:48:12.345678+00:00",
+  "action": "org.secret.updated",
+  "category": "secret",
+  "outcome": "success",
+  "org_id": "7a1b6f0e-3c52-4d1e-8b9a-5e2f4c6d8a10",
+  "org_name": "Acme",
+  "actor_type": "user",
+  "actor_user_id": "0b6f1f5e-2a43-4c0c-8f8e-7d5b9a1c2e30",
+  "actor_email": "admin@example.com",
+  "actor_role": "admin",
+  "auth_method": "session",
+  "target_type": "org_secret",
+  "target_id": "TEAM_DEPLOY_TOKEN",
+  "target_name": "TEAM_DEPLOY_TOKEN",
+  "changes": [
+    {
+      "field": "name",
+      "old": "TEAM_SERVICE_TOKEN",
+      "new": "TEAM_DEPLOY_TOKEN"
+    },
+    { "field": "description" }
+  ],
+  "metadata": {},
+  "ip": "203.0.113.24",
+  "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+  "request_id": "3f0c7a52b1e94d8e9a6c2f4b7d1e8a90",
+  "source": "app",
+  "ts": "2026-12-08T16:48:12.346012+00:00"
+}
+```
+
+| Field | Holds |
+| --- | --- |
+| `log_type` | `audit` for every audit event. |
+| `message` | `audit_event` for every audit event. |
+| `ts` | The time when OpenHands wrote the line. `occurred_at` is the time of the event. |
+| `severity`, `module`, `funcName`, `lineno` | Fields that every line of the application log has. They do not describe the event. |
+| `org_id`, `org_name` | The organization of the event. See [Read the Events of the Instance](#read-the-events-of-the-instance). |
+| The other fields | The same values as in the API response. See [Read Events Through the API](#read-events-through-the-api). |
+
+`ip` has the address that the `IP address` column shows. See
+[View the Audit Log](#view-the-audit-log).
+
+### Collect the Events
+
+1. Make a change that the Audit Log records. For example, edit the description of an organization
+   secret.
+2. Confirm that the output has the event. This check needs `jq`.
+
+   On Kubernetes:
+
+   ```bash
+   kubectl logs -n openhands -l app=openhands -c openhands \
+     --since=10m --tail=-1 \
+     | jq -R -c 'fromjson? | select(.log_type == "audit")'
+   ```
+
+   On Docker Compose:
+
+   ```bash
+   docker compose logs --no-log-prefix --since 10m app \
+     | jq -R -c 'fromjson? | select(.log_type == "audit")'
+   ```
+
+3. Configure your log agent to read the output of the containers, parse each line as JSON, and keep
+   the lines whose `log_type` is `audit`. For example, this Fluent Bit configuration reads the pods
+   in the `openhands` namespace and keeps the audit events. The `json` parser is in the
+   `parsers.conf` file that comes with Fluent Bit.
+
+   ```ini
+   [INPUT]
+       Name              tail
+       Path              /var/log/containers/openhands*_openhands_*.log
+       multiline.parser  cri
+       Tag               openhands.*
+
+   [FILTER]
+       Name          parser
+       Match         openhands.*
+       Key_Name      log
+       Parser        json
+       Reserve_Data  On
+
+   [FILTER]
+       Name   grep
+       Match  openhands.*
+       Regex  log_type ^audit$
+   ```
+
+4. Add the output of your log agent that sends the events to your SIEM.
+
+When you set up your SIEM, note the following:
+
+- OpenHands writes the line before it saves the event. If OpenHands cannot save an event, the line
+  is the only record of it.
+- OpenHands can write the same event twice, for example when a request is retried. Both lines have
+  the same `event_id`, so use it to remove duplicates.
+- The log level of the application does not turn these lines off.
+- `Audit Log retention (days)` does not apply to the lines that you collect. Set their retention in
+  your SIEM.
 
 ## Related Pages
 
