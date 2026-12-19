@@ -1,0 +1,122 @@
+---
+title: Sandbox Lifecycle
+description: How a sandbox starts, runs, pauses, resumes, and is deleted with the Runtime API, which timeouts apply, and where to set each one.
+icon: rotate
+---
+
+This page describes sandbox lifecycle when OpenHands uses the Runtime API (`RUNTIME=remote`). This is the
+mode for Kubernetes, VM (Replicated), and Embedded Cluster installs. The Runtime API pauses and deletes
+sandboxes on a schedule. OpenHands does not.
+
+<Note>
+  The `OH_SANDBOX_LIFECYCLE_*` variables in [Environment Variables](/enterprise/environment-variables)
+  apply to the Docker backend only. They have no effect with the Runtime API.
+</Note>
+
+## Sandbox States
+
+| State | Meaning |
+| --- | --- |
+| `STARTING` | The pod is starting. It becomes `ERROR` if it is not reachable within the startup grace period. |
+| `RUNNING` | The sandbox is ready. |
+| `PAUSED` | The sandbox has no running pod. Resuming it starts a pod again. |
+| `STOPPED` | The sandbox was stopped or deleted. A standard sandbox cannot resume from this state. |
+| `ERROR` | The sandbox failed. It can be resumed. |
+
+## Start
+
+OpenHands asks the Runtime API for a sandbox. If a [warm pod](/enterprise/custom-sandbox-images/multiple-images-warm-pools)
+matches the requested image, command, and environment, the Runtime API claims it. Otherwise it creates a
+pod, which can take 20 seconds or more.
+
+A new sandbox counts as active for one full idle period after it starts or resumes.
+
+## Run
+
+A cleanup job, the reaper, runs every 5 minutes. For each sandbox it applies these checks in order:
+
+1. **Maximum session.** A sandbox that has run for the maximum session time is paused, even if the agent is
+   still working. The timer starts again when the sandbox resumes.
+2. **No pod.** If the sandbox is `RUNNING` but has had no pod for one idle period, it is paused.
+3. **Pending pod.** A pod that cannot be scheduled is paused after `RUNTIME_PENDING_TIMEOUT_SECONDS` (600).
+   This check is off unless `RUNTIME_PENDING_REAP_ENABLED` is `true`. Replicated installs turn it on.
+4. **Failed pod.** A pod that has been not ready for one idle period is paused. If its container has
+   restarted more than `RUNTIME_MAX_RESTART_COUNT` (2) times, the sandbox is deleted instead.
+5. **Idle.** The reaper reads `idle_time` from the sandbox. If it is at least the idle limit, the sandbox is
+   paused. If `STOP_IDLE_RUNTIME` is `true`, it is stopped instead.
+
+If `RUNTIME_FILE_ARCHIVE_ENABLED` is `true`, the Runtime API archives the workspace before an idle or
+maximum-session pause. See [Workspace Archives](/enterprise/environment-variables#workspace-archives).
+
+## Pause
+
+What a pause removes depends on the workspace type. See
+[Standard and S3-backed workspaces](#standard-and-s3-backed-workspaces).
+
+| Workspace | A pause deletes | A pause keeps |
+| --- | --- | --- |
+| Standard (volume) | The service and the ingress. The Deployment scales to 0. | The Deployment and the volume. |
+| S3-backed | The Deployment, service, service account, and disruption budget, and the ingress. | The workspace in S3. |
+
+## After a Pause
+
+| What happens | When | Applies to |
+| --- | --- | --- |
+| The volume is snapshotted, then deleted. | `PAUSE_BEFORE_SNAPSHOT_SECONDS` after the pause. Default `3600`. Needs `VOLUME_SNAPSHOT_CLASS`. | Standard |
+| The Deployment is deleted. | `RUNTIME_DEAD_SECONDS` after the last state change. | Standard |
+| The workspace is deleted from S3. | `FUSEY_WORKSPACE_RETENTION_DAYS` after the sandbox is `STOPPED`. Default `30`. `0` keeps it forever. | S3-backed |
+
+The Deletion Time sweep lists Deployments. A paused S3-backed sandbox has none, so the sweep does not
+reach it. The workspace is purged only after the sandbox becomes `STOPPED`, for example when it is deleted
+through the API.
+
+## Resume
+
+1. The Runtime API changes the state from `PAUSED` or `ERROR` to `STARTING`.
+2. It generates a new session API key. The old key stops working.
+3. It starts the pod, as described below.
+4. The state becomes `RUNNING` when the sandbox is reachable.
+
+A standard sandbox scales its Deployment from 0 to 1. If the volume was deleted, it is restored from the
+snapshot. If neither exists, the resume may fail.
+
+An S3-backed sandbox claims a different warm pod, creates the ingress again, and mounts the S3 workspace.
+The sandbox URL does not change. If no warm pod is free, the Runtime API starts a new one.
+
+Resume waits up to 15 seconds for the old pod of an S3-backed sandbox to shut down. If it has not, resume
+fails and you can retry.
+
+## Standard and S3-backed workspaces
+
+A standard sandbox stores `/workspace` on a persistent volume. An S3-backed sandbox stores it in S3 or GCS
+through the `fusey` daemon. Turn this on with `fuse_s3_mount` on a warm pool or with **S3-backed workspace**
+on a [Sandbox Spec](/enterprise/sandbox-specs). The image must include `fusey`.
+
+| | Standard | S3-backed |
+| --- | --- | --- |
+| Workspace | Persistent volume | S3 or GCS bucket |
+| Warm pods | Have a volume and an ingress | Are dormant. They have no volume and no ingress, and answer only `POST /api/init` until claimed. |
+| Pause | Scales to 0 and keeps the volume | Deletes the pod and keeps the S3 data |
+| Resume | Scales the same Deployment up | Claims a new warm pod and mounts the S3 data |
+| Pod name | Same on every resume | Changes on every resume. The sandbox ID and URL stay the same. |
+| Egress group | Allowed | Not allowed |
+
+## Timeouts
+
+| Timeout | Default | Where to set it |
+| --- | --- | --- |
+| Idle time | `3600` s on Replicated. `1200` s in the Helm chart. | Replicated: **Idle Time (seconds)**. Helm: `runtime-api.cleanup.idle_seconds`. Per spec: **Idle timeout** on a [Sandbox Spec](/enterprise/sandbox-specs). |
+| Maximum session | `43200` s (12 hours) | Helm only: `RUNTIME_MAX_SESSION_SECONDS` in `runtime-api.env`. Not in the admin console. |
+| Deletion time | `864000` s on Replicated, or `259200` s on a new Embedded Cluster install. `5184000` s in the Helm chart. | Replicated: **Deletion Time (seconds)**. Helm: `runtime-api.cleanup.dead_seconds`. |
+| Pause before snapshot | `3600` s | `PAUSE_BEFORE_SNAPSHOT_SECONDS` in `runtime-api.env`. |
+| Pending pod reap | `600` s, off by default | `RUNTIME_PENDING_REAP_ENABLED` and `RUNTIME_PENDING_TIMEOUT_SECONDS` in `runtime-api.env`. |
+| Startup grace period | `120` s | `STARTUP_GRACE_PERIOD` in `runtime-api.env`. |
+| App wait for sandbox start | `120` s | `OH_APP_CONVERSATION_SANDBOX_STARTUP_TIMEOUT`. See [Environment Variables](/enterprise/environment-variables). |
+| Sandbox Spec test | `120` s | Not settable. |
+| S3 workspace retention | `30` days | `FUSEY_WORKSPACE_RETENTION_DAYS` in `runtime-api.env`. |
+
+Idle time and deletion time apply to the whole deployment. You cannot set them for one conversation or one
+Agent Profile. A Sandbox Spec can set its own idle time. A Super Admin can cap that value for Org Admins.
+
+To set a value on Kubernetes, add it under `runtime-api.env` in your Helm values, then upgrade the release.
+New values apply to the next cleanup run. See [Resource Limits](/enterprise/k8s-install/resource-limits) for an example.
