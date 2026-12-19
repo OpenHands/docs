@@ -1,0 +1,97 @@
+---
+title: floo backend
+description: Connect local Agent Canvas to an ephemeral Agent Server running in a floo sandbox.
+icon: cloud-arrow-up
+---
+
+Run Agent Canvas on your computer and the Agent Server inside a floo sandbox. The sandbox owns the files and conversations for this session. It expires after 30 minutes. Save files you want to keep before ending the session.
+
+## Start the Sandbox
+
+Set `FLOO_API_KEY` in your terminal. If the key belongs to your personal account, also set `FLOO_ORG_ID`. The launcher starts a 2 vCPU, 2 GiB sandbox and configures the agent to use the sandbox's floo model credential. Sandbox compute and model usage bill to your floo org.
+
+Save this as `start_canvas.py`:
+
+```python
+import secrets
+
+import floo_sandbox as floo
+
+# Run inside the sandbox so its model credential stays on the remote machine.
+configure_profile = """
+import http.client
+import json
+import os
+import time
+
+server = http.client.HTTPConnection("127.0.0.1", 8000, timeout=5)
+headers = {"X-Session-API-Key": os.environ["SESSION_KEY"],
+           "Content-Type": "application/json"}
+model = "openai/gpt-6.1-sol"
+profile = {"llm": {"model": model, "api_mode": "responses",
+                   "base_url": os.environ["FLOO_AI_BASE_URL"],
+                   "api_key": os.environ["FLOO_AI_API_KEY"],
+                   "litellm_extra_body": {"model": model, "store": False}}}
+for _ in range(90):
+    try:
+        server.request("GET", "/server_info", headers=headers)
+        response = server.getresponse()
+        response.read()
+        if response.status == 200:
+            break
+    except OSError:
+        server.close()
+    time.sleep(1)
+else:
+    raise TimeoutError("Agent Server did not become ready")
+
+for path, data in [("/api/profiles/floo", profile),
+                   ("/api/profiles/floo/activate", {})]:
+    server.request("POST", path, json.dumps(data), headers)
+    response = server.getresponse()
+    response.read()
+    if not 200 <= response.status < 300:
+        raise RuntimeError(f"{path} returned {response.status}")
+"""
+
+key = secrets.token_hex(32)
+sandbox = floo.Sandbox.create(
+    app=floo.App.lookup("openhands-canvas", create_if_missing=True),
+    image=floo.Image.from_registry("ghcr.io/openhands/agent-server:1.66.0-python-amd64"),
+    encrypted_ports=[8000], cpu=2, memory=2048, timeout=1800,
+    experimental_options={"hybrid": False},
+)
+try:
+    sandbox.exec(
+        "/usr/local/bin/openhands-agent-server", "--host", "0.0.0.0", "--port", "8000",
+        env={"OH_SESSION_API_KEYS_0": key, "OH_SECRET_KEY": secrets.token_hex(32)},
+    )
+    setup = sandbox.exec(
+        "python3", "-c", configure_profile, env={"SESSION_KEY": key}, timeout=120,
+    )
+    if setup.wait() != 0:
+        raise RuntimeError(setup.stderr.read())
+    print("https://" + sandbox.tunnels()[8000].host, key, flush=True)
+    input("Press Enter to terminate this sandbox. ")
+finally:
+    sandbox.terminate(wait=True)
+```
+
+Run the launcher and leave its terminal open:
+
+```sh
+uv run --with floo-sandbox==0.2.0 python start_canvas.py
+```
+
+The launcher prints a host URL followed by the session key. Treat both as private. Anyone with the session key and URL can run commands in this sandbox.
+
+## Connect From Agent Canvas
+
+1. In another terminal, start the frontend with `npx @openhands/agent-canvas@1.48.0 --frontend-only` and open the local URL it prints.
+2. Open **Manage backends → Add Backend → Agent-server → Remote**.
+3. Enter `floo` under **Host Name**, the printed HTTPS URL under **Host**, and the printed session key under **API Key**. Click **Connect**.
+4. Start a conversation and ask the agent to write a Python function and run a test for it.
+
+## End the Session
+
+Press Enter in the launcher's terminal to terminate the sandbox. Closing the browser leaves the sandbox running until you terminate it or its timeout expires.
