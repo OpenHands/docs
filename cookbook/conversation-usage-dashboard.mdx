@@ -102,6 +102,39 @@ agent breakdown so you don't count the same usage twice. Keep the
 `completeness` indicator visible, and treat an unknown value differently from
 zero.
 
+## Compare With Gateway Spend
+
+If your organization uses an external LLM gateway, set up
+[gateway attribution](/enterprise/integrations/external-llm-gateways)
+and configure the gateway to record `x-openhands-root-session-id`.
+Join that value to `id` from the OpenHands conversation list. Calls
+from nested SDK Task agents share the root ID, so their spend rolls
+up to the main conversation.
+
+For example, import one organization's gateway records for the reporting
+window as `gateway_usage`, with one row per billed request. Store the
+root header as `root_session_id` and the billed cost as `cost_usd`.
+Import the dashboard's conversation rows as `conversations`:
+
+```sql
+WITH gateway_totals AS (
+  SELECT LOWER(REPLACE(root_session_id, '-', '')) AS conversation_key,
+         SUM(cost_usd) AS gateway_cost_usd
+  FROM gateway_usage
+  WHERE root_session_id IS NOT NULL AND root_session_id <> ''
+  GROUP BY LOWER(REPLACE(root_session_id, '-', ''))
+)
+SELECT c.id, c.title, g.gateway_cost_usd
+FROM conversations AS c
+LEFT JOIN gateway_totals AS g
+  ON LOWER(REPLACE(c.id, '-', '')) = g.conversation_key;
+```
+
+Normalizing the IDs lets hyphenated and compact UUIDs match. A missing
+gateway total stays null. Show it alongside the OpenHands cost and keep
+the two totals separate. To report on a specific team, filter the gateway
+records by the captured `x-openhands-tag-team` before summing.
+
 ## Turn On Detailed Usage
 
 The conversation list works with the default settings. Detailed usage is off by
