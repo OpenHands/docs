@@ -16,13 +16,19 @@ and the RKE2 values on this page.
    and [get an Enterprise license](/enterprise/k8s-install/installation#get-an-enterprise-license).
    Use the [RKE2 Quick Start](https://docs.rke2.io/install/quickstart)
    if you need to provision a cluster.
-2. Select Traefik as the RKE2 ingress controller and choose a persistent
-   StorageClass for sandbox volumes. Run `kubectl get storageclass` to find the
-   name to use for `runtime-api.env.STORAGE_CLASS`.
-3. Configure [DNS and TLS](/enterprise/k8s-install/dns-and-tls) for the application,
+2. Set `ingress-controller: traefik` in `/etc/rancher/rke2/config.yaml` on your
+   RKE2 servers. If your cluster already uses Ingress NGINX, follow the
+   [RKE2 migration guide](https://docs.rke2.io/reference/ingress_migration).
+   Restart running RKE2 server services to apply the change. Run
+   `kubectl get ingressclass traefik` to confirm the class is available.
+3. Choose a persistent StorageClass for sandbox volumes. Run
+   `kubectl get storageclass` to find the name to use for
+   `runtime-api.env.STORAGE_CLASS`.
+4. Configure [DNS and TLS](/enterprise/k8s-install/dns-and-tls) for the application,
    login, Runtime API, and wildcard sandbox hostnames. Make the sandbox
-   hostnames resolvable from inside the cluster. Configure Traefik to serve a
-   certificate that covers the generated sandbox hostnames.
+   hostnames resolvable from inside the cluster. Configure the Traefik default
+   `TLSStore` with a wildcard certificate that covers those hostnames and serve
+   the sandbox routes on the TLS-enabled entry point.
 
 ## Configure the Sandbox Runtime
 
@@ -59,8 +65,14 @@ version = 3
 ```
 
 Restart the RKE2 service on each configured node. Use `rke2-agent` on agent
-nodes and `rke2-server` on server nodes. Confirm that the nodes return to
-`Ready` and `kubectl get runtimeclass sysbox-runc` lists the runtime class.
+nodes and `rke2-server` on server nodes. Check that the Sysbox DaemonSet is
+ready and that each sandbox node appears with status `Ready`.
+
+```bash
+kubectl -n kube-system rollout status daemonset/sysbox-deploy-k8s
+kubectl get nodes -l sysbox-runtime=running
+kubectl get runtimeclass sysbox-runc
+```
 
 ## Configure Helm Values
 
@@ -76,9 +88,17 @@ ingress:
 
 runtime-api:
   env:
+    INGRESS_CLASS: traefik
     RUNTIME_CLASS: sysbox-runc
     STORAGE_CLASS: <sandbox-storage-class>
 ```
+
+`INGRESS_CLASS` selects Traefik for the Ingress resources that Runtime API
+creates for sandboxes. Sysbox provides the sandbox user namespace with the
+values above. To use a Kubernetes-managed
+[user namespace](https://kubernetes.io/docs/concepts/workloads/pods/user-namespaces/),
+set `runtime-api.env.SET_HOST_USERS` to `"true"`. This sets `hostUsers: false`
+on the sandbox pod.
 
 If you use a private CA for the sandbox hostnames, give both the application and
 Runtime API the CA bundle. Set `caBundle.enabled` and `runtime-api.caBundle.enabled`
@@ -102,3 +122,14 @@ private CA certificate must include the CA basic constraint and `keyCertSign` us
    ```
 
    The sandbox pod should show `true` and `sysbox-runc`.
+4. Find the sandbox's Ingress with `kubectl get ingress -n openhands-runtimes`.
+   Confirm the Ingress has the `kubernetes.io/ingress.class: traefik` annotation.
+   Replace `<sandbox-hostname>` with the corresponding host from the Ingress.
+
+   ```bash
+   curl --fail --silent --show-error --output /dev/null --write-out '%{http_code}\n' \
+     'https://<sandbox-hostname>/ready'
+   ```
+
+   The endpoint should return HTTP 200 with a trusted certificate. If you use
+   a private CA, run the check from a client that trusts it.
