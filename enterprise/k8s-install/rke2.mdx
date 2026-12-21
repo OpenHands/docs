@@ -1,0 +1,104 @@
+---
+title: SUSE Rancher Prime RKE2
+sidebarTitle: RKE2
+description: Prepare an RKE2 cluster to run OpenHands Enterprise
+icon: server
+---
+
+Prepare your [RKE2 cluster](https://documentation.suse.com/cloudnative/rke2/) for
+OpenHands Enterprise by setting up storage, ingress, and the sandbox runtime.
+Then deploy OpenHands using the [Helm installation guide](/enterprise/k8s-install/installation)
+and the RKE2 values on this page.
+
+## Prepare the Cluster
+
+1. Review the [Helm prerequisites](/enterprise/k8s-install/installation#prerequisites)
+   and [get an Enterprise license](/enterprise/k8s-install/installation#get-an-enterprise-license).
+   Use the [RKE2 Quick Start](https://docs.rke2.io/install/quickstart)
+   if you need to provision a cluster.
+2. Select Traefik as the RKE2 ingress controller and choose a persistent
+   StorageClass for sandbox volumes. Run `kubectl get storageclass` to find the
+   name to use for `runtime-api.env.STORAGE_CLASS`.
+3. Configure [DNS and TLS](/enterprise/k8s-install/dns-and-tls) for the application,
+   login, Runtime API, and wildcard sandbox hostnames. Make the sandbox
+   hostnames resolvable from inside the cluster. Configure Traefik to serve a
+   certificate that covers the generated sandbox hostnames.
+
+## Configure the Sandbox Runtime
+
+Review the [Sysbox node requirements](/enterprise/k8s-install/sysbox#node-requirements).
+Then [install Sysbox](/enterprise/k8s-install/sysbox#install-sysbox) on your sandbox
+nodes. On RKE2 with containerd 2.2, register the handler in the
+[RKE2 containerd configuration](https://docs.rke2.io/advanced#configuring-containerd).
+On each sandbox node, create or extend
+`/var/lib/rancher/rke2/agent/etc/containerd/config-v3.toml.tmpl`:
+
+```toml
+{{ template "base" . }}
+
+[plugins."io.containerd.cri.v1.runtime".containerd.runtimes.sysbox-runc]
+  runtime_type = "io.containerd.runc.v2"
+  pod_annotations = ["io.kubernetes.cri.userns-mode"]
+  snapshotter = "overlayfs"
+  [plugins."io.containerd.cri.v1.runtime".containerd.runtimes.sysbox-runc.options]
+    BinaryName = "/usr/bin/sysbox-runc"
+    SystemdCgroup = true
+```
+
+Add this drop-in at
+`/var/lib/rancher/rke2/agent/etc/containerd/config-v3.toml.d/70-sysbox-cri-flags.toml`
+on the sandbox nodes. It disables containerd's automatic unprivileged port and
+ICMP sysctls for workloads on those nodes.
+
+```toml
+version = 3
+
+[plugins."io.containerd.cri.v1.runtime"]
+  enable_unprivileged_ports = false
+  enable_unprivileged_icmp = false
+```
+
+Restart the RKE2 service on each configured node. Use `rke2-agent` on agent
+nodes and `rke2-server` on server nodes. Confirm that the nodes return to
+`Ready` and `kubectl get runtimeclass sysbox-runc` lists the runtime class.
+
+## Configure Helm Values
+
+[Create the application and sandbox namespaces and secrets](/enterprise/k8s-install/installation#step-1-create-the-namespaces-and-secrets)
+as described in Step 1 of the Helm guide. Start with the
+[values in Step 2](/enterprise/k8s-install/installation#step-2-configure-values),
+then add these RKE2 settings. Replace `<sandbox-storage-class>` with the
+StorageClass you selected.
+
+```yaml
+ingress:
+  class: traefik
+
+runtime-api:
+  env:
+    RUNTIME_CLASS: sysbox-runc
+    STORAGE_CLASS: <sandbox-storage-class>
+```
+
+If you use a private CA for the sandbox hostnames, give both the application and
+Runtime API the CA bundle. Set `caBundle.enabled` and `runtime-api.caBundle.enabled`
+to `true`. If you manage the `openhands-ca-bundle` ConfigMap yourself, set
+`caBundle.createTrustManagerBundle` to `false`. Include the public roots needed
+by your deployment and the private CA that signs the sandbox certificates. The
+private CA certificate must include the CA basic constraint and `keyCertSign` usage.
+
+## Install and Verify
+
+1. [Install with Helm](/enterprise/k8s-install/installation#step-3-install), then
+   [sign in and configure a model](/enterprise/k8s-install/installation#step-4-validate-the-installation).
+2. Start a new conversation and ask the agent to run `pwd` in its terminal.
+   Confirm that the terminal returns a working directory and the agent replies.
+3. Confirm the conversation's sandbox pod is ready and uses the expected runtime
+   class. Use the sandbox namespace configured in your Helm values.
+
+   ```bash
+   kubectl get pods -n openhands-runtimes \
+     -o 'custom-columns=NAME:.metadata.name,READY:.status.containerStatuses[0].ready,RUNTIME:.spec.runtimeClassName'
+   ```
+
+   The sandbox pod should show `true` and `sysbox-runc`.
