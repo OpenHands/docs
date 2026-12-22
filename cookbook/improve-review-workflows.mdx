@@ -1,0 +1,146 @@
+---
+title: Improve Review Workflows
+description: Use PR review outcomes to revise a review skill and compare the current and revised skill on the same held-out cases.
+icon: arrows-rotate
+---
+
+{/* GENERATED from OpenHands/enterprise-cookbook@930150f7eeacd33cdc987c166ef0fb10e3aaaf77 (improve-review-workflows/README.md). Edit the source, not this file. */}
+
+<Card title="View source on GitHub" icon="github" href="https://github.com/OpenHands/enterprise-cookbook/tree/930150f7eeacd33cdc987c166ef0fb10e3aaaf77/improve-review-workflows" horizontal />
+
+Use past pull request (PR) reviews to find a recurring problem, revise your OpenHands review skill, and check whether the change improves new reviews.
+
+## How It Works
+
+Score suggestions from merged PRs using developer replies and the final patch. Look for a pattern you can address with one skill change. For example, if the reviewer repeatedly recommends replacing the repository's standard mocking pattern, ask it to check nearby tests first. Replay the current and revised skills on the same held-out PRs to check for fewer unsupported comments and catch regressions. [How to Create Effective Agent Skills](https://www.openhands.dev/blog/20260227-creating-effective-agent-skills#monitoring-and-improving-skills)
+
+```mermaid
+flowchart TD
+    collect["Collect existing reviews"] --> score["Score feedback and find a pattern"]
+    score --> change["Revise one skill instruction"]
+    change --> compare["Evaluate both revisions on held-out PRs"]
+    compare -->|Candidate fails| change
+    compare -->|Candidate passes| roll["Roll out and measure new reviews"]
+    roll --> collect
+```
+
+## Run It
+
+From the Cookbook repository, run the report with Python 3.10 or later.
+
+```bash
+cd improve-review-workflows
+python3 review_workflow.py
+```
+
+[review_workflow.py](https://github.com/OpenHands/enterprise-cookbook/blob/930150f7eeacd33cdc987c166ef0fb10e3aaaf77/improve-review-workflows/review_workflow.py) reads synthetic, pre-scored examples from [review-results.json](https://github.com/OpenHands/enterprise-cookbook/blob/930150f7eeacd33cdc987c166ef0fb10e3aaaf77/improve-review-workflows/review-results.json) and reports the results offline. Follow the steps below to score and compare reviews from your own workflow.
+
+```text
+Merged PRs scored: 2
+Actionable suggestions incorporated: 1/2
+Unsupported comments by reason:
+  duplicate_feedback: 1 (merged-102)
+  repository_convention: 2 (merged-101, merged-102)
+Held-out PRs scored: 3
+Baseline: unsupported comments = 1, known blockers found = 1/1
+Candidate: unsupported comments = 0, known blockers found = 1/1
+Candidate gate: pass
+```
+
+The merged reviews show two unsupported comments about repository conventions. On the three synthetic held-out PRs, the candidate drops the unsupported comment and still finds the known blocker. This illustrates how the comparison works. For rollout decisions, use representative cases and review the results under your own rubric.
+
+This example's gate is for a change aimed at reducing unsupported comments. It requires at least one labeled blocker, fewer unsupported comments overall, and no case with more unsupported comments or a missed blocker that the baseline found. The script returns exit code 1 if the candidate fails. Adapt the gate to the problem you want to solve. For example, if your goal is to catch missed blockers, require more known blockers found without increasing unsupported comments.
+
+## Apply the Recipe to Your Reviews
+
+### 1. Collect Existing Reviews
+
+In Agent Canvas, open the review automation's **Activity Log** and select a small batch of completed reviews tied to merged PRs. If the Factory Dashboards beta is enabled, use **Runs per day** in your factory's **Overview** to spot changes in completed or failed automation runs. Those counts show whether the reviewer ran. Measure whether its feedback helped by scoring suggestions against developer replies and the merged patch. If your [OpenHands review workflow](/openhands/usage/use-cases/code-review) runs in GitHub Actions, start with the workflow run and the corresponding PR.
+
+When a review finishes, record the PR, reviewed commit, skill revision, and OpenHands conversation ID. Add a trace ID if you export traces. After merge, collect the evidence below and attach the scores to the same record.
+
+| Source                             | Use It To                                                                                                                                                               |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GitHub review comments and replies | Identify the suggestion and how the developer responded. Use the equivalent review data from your Git provider.                                                         |
+| Final merged patch                 | Verify whether the merged change addressed the suggestion.                                                                                                              |
+| OpenHands conversation or trace    | Check what the reviewer inspected when you need to explain a finding. Use the conversation or your [OpenTelemetry backend](/sdk/guides/observability), such as Laminar. |
+
+### 2. Score Feedback and Find a Pattern
+
+Copy [review-results.json](https://github.com/OpenHands/enterprise-cookbook/blob/930150f7eeacd33cdc987c166ef0fb10e3aaaf77/improve-review-workflows/review-results.json) and keep both top-level lists. Use unique `case` IDs across both lists so you can distinguish the PRs used to find the pattern from the held-out comparisons.
+
+| List               | Record                                                                                                                                         |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `merged_reviews`   | A `case` and its `suggestions`. Give each distinct suggestion an `outcome`. Add a `reason` for unsupported comments.                           |
+| `held_out_reviews` | A `case`, its `expected_blockers`, and scores for `baseline` and `candidate`. Each score contains `blockers_found` and `unsupported_comments`. |
+
+Mark actionable suggestions `incorporated` or `not_incorporated` using the merged patch. Mark unsupported suggestions `not_actionable` and give each a reason, such as `repository_convention` when the reviewer recommends changing an established pattern without pointing to a concrete problem. Resolve uncertain cases before including them. The report groups unsupported comments by every recorded reason and labels comments without a reason `unspecified`. Look for reasons that recur across PRs.
+
+Use extra fields on each case or suggestion to keep the PR and commit, skill revision, conversation ID, and evidence links with the scores. The report reads the fields in the table.
+
+### 3. Revise One Skill Instruction
+
+Give OpenHands the existing review skill and two or three verified examples of the pattern. Ask it to cite the examples and propose one edit for human review. For the mocking example, add this instruction.
+
+```text
+Before suggesting a different mocking or test setup pattern, inspect the
+nearest relevant tests or the repository's testing guide. If the PR follows
+the established pattern, flag it only when you can point to a specific
+coverage gap or failure mode. Continue to report missing tests for changed
+behavior.
+```
+
+Save the baseline and candidate skill revisions in Git. The example holds the model and review configuration fixed so the skill edit is the only intended change.
+
+### 4. Evaluate Both Revisions on Held-Out PRs
+
+Pick cases you kept out of the edit. Include a PR that follows the local mock pattern, a PR with a known coverage gap, and a clean PR. Record the expected blockers before running either revision.
+
+1. In two fresh OpenHands conversations per case, use the same repository, reviewed head commit, base commit, model, tools, and settings. Load the baseline skill in one conversation and the candidate in the other. If your workflow loads repository skills at startup, stage the intended revision before starting each conversation.
+2. Give both runs the same task. For example, use the prompt below with the same base and head SHAs. Keep the replay findings in the conversations or your evaluation store.
+3. Have a person score both results against the same rubric, without seeing which skill revision produced each review where practical. In `held_out_reviews`, enter the expected blocker IDs and, for each skill revision, the IDs it found from that list and the count of unsupported comments. Count speculative blockers as unsupported comments when the evidence does not substantiate them.
+
+```text
+Use the PR review skill to review the diff from BASE_SHA to HEAD_SHA.
+Inspect repository context as needed. Return findings in this conversation
+with a file, line, and explanation for each. Do not modify files or post
+to the PR.
+```
+
+Before a rollout, use enough representative held-out PRs or repeat the paired runs so one comment does not decide the result. Give each pair its own case ID when you repeat a run. Run the comparison with your scored data.
+
+```bash
+python3 review_workflow.py /path/to/scored-reviews.json
+```
+
+Inspect disagreements in the held-out results. If the candidate fails, refine the instruction and use fresh held-out cases for the next comparison.
+
+### 5. Roll Out and Measure New Reviews
+
+Once a candidate passes and you adopt it, track suggestion uptake and unsupported comments on new reviews using the same rubric. Compare similar PRs by skill revision, then use those results to choose your next improvement. You can run the post-merge scoring and paired replays in CI or an [OpenHands automation](/openhands/usage/agent-canvas/ci-deployment).
+
+## Extend the Recipe
+
+### Show an Outcome in Factory Overview
+
+If your factory supports live metric cards, configure an **Actionable suggestions incorporated** count from your post-merge scoring job. Emit the verified count once per scored PR in your reporting cohort, and retain the actionable total and number of PRs scored for the same period. For example, this recipe's fixture produces one incorporated suggestion out of two actionable suggestions across two merged PRs. Use the counts together to report uptake. If your Canvas version and backend support time-series cards, chart the scored outcomes by day. A PR contributes to that chart on its scoring date, which can be later than its review run date in **Runs per day**. [Factory metric cards](https://github.com/OpenHands/OpenHands/pull/20850) · [Canvas 1.58.0 release notes](https://github.com/OpenHands/OpenHands/releases/tag/v1.58.0)
+
+### Reuse Approved Examples for Fine-Tuning
+
+You can also turn human-validated reviews into examples for your model training workflow. Pair a PR diff and the relevant repository conventions with the review you would want the model to produce. Keep the source revision and rubric with each example, and export only material approved for training. Keep the held-out PRs and related diffs out of the training set. After fine-tuning in your own stack, compare the resulting model with the baseline on those same PRs in OpenHands, using the same skill and rubric for both models.
+
+## Related
+
+<CardGroup cols={2}>
+  <Card title="Measure Software Delivery" href="/cookbook/measure-software-delivery" icon="chart-column">
+    Join OpenHands runs, usage, and verified PR outcomes.
+  </Card>
+
+  <Card title="Monitoring and Improving Skills" href="/overview/skills/monitoring" icon="book-open">
+    Collect traces and use feedback to refine skills.
+  </Card>
+
+  <Card title="How to Evaluate Agent Skills" href="https://hub.openhands.dev/blog/evaluating-agent-skills" icon="arrow-up-right-from-square">
+    Design evaluation cases and compare skill revisions.
+  </Card>
+</CardGroup>
