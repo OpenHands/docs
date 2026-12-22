@@ -180,9 +180,9 @@ Set `max_followups=2` for one initial attempt and at most two corrections. Set i
 
 Use `ctx.round`, `ctx.remaining_followups` and `ctx.boundary` to understand which attempt you're checking. Read `ctx.events` for evidence on the active branch. A normal finish, final prose or a stuck run can trigger a check.
 
-To check work earlier, call `conversation.request_goal_checkpoint()` from a tool callback. The check runs after the current batch of tools finishes and before another model call. You can also use a [critic](/sdk/guides/critic) to refine work inside a run.
+During a local Goal run, call `conversation.request_goal_checkpoint()` from a tool callback to request an early check. The request applies to the current attempt. At a checkpoint, the runner yields after the tool batch settles, before the next agent step, with `ctx.boundary="checkpoint"`. The check requires a current attempt with no pending user decision. You can also use a [critic](/sdk/guides/critic) to refine work inside a run.
 
-If you've already sent the initial message, set `send_objective=False`. Set `inspect_iteration_limit=True` to allow a final check when a run reaches its iteration limit. A new attempt at that boundary requires an explicit `can_run` callback that grants more work against an aggregate budget. Set `max_followups=0` to prevent all corrections.
+If you've already sent the initial message, set `send_objective=False`. For a Python policy, set `inspect_iteration_limit=True` to allow a final check when a run reaches its iteration limit. A new attempt at that boundary requires an explicit `can_run` callback that grants more work against an aggregate budget. If a local attempt reaches a new iteration-limit error without an agent message or tool action, `ctx.empty_turn` is `True`. This can happen after a filtered model reply. Verify the result directly before returning `Complete`.
 
 Read the `GoalResult` before passing work on.
 
@@ -200,9 +200,11 @@ Use `result.records` to distinguish a requested correction (`decision`) from its
 
 For checks that call external services, use `ctx.evaluation_id` as an idempotency key. Store the result with the ID and the revision you checked. If a timeout leaves the outcome unknown, reconcile it with the service before retrying. Reuse the recorded result when you finalize the work.
 
-Keep the evaluator, its version and the remaining budget in your application. A new Python call starts a new goal by default. Restoring a conversation does not restore a Python callable.
+Keep the evaluator, its version and the remaining budget in your application. A new Python call starts a new goal by default. Restore the Python callable in your application when reopening a conversation.
 
-On a `LocalConversation`, pass a unique `goal_id` for each logical goal. The conversation records the ID before starting work. If the ID is already recorded, a callable policy returns an interrupted result with `reason="reconciliation_required"`. Judge mode raises a `RuntimeError` with that reason. Inspect the saved work and delivery receipts before proceeding. Remote clients and custom transports need their own durable record.
+On a `LocalConversation`, pass a unique `goal_id` for each logical goal. To retry the latest call, reuse the ID, options and callables on the same live conversation instance. If the conversation revision still matches, the SDK can reuse a cached terminal result or retry a failed judge check on its saved evidence. For an `Agent` using the default runner, a retry can also resume a transient model failure, such as a timeout or rate limit.
+
+Store the returned result in your application. A recorded terminal receipt with no cached result, such as after reopening the conversation, yields `reason="prior_terminal_result_unavailable"`. An unresolved claim or mismatched live retry yields `reason="reconciliation_required"`. A Python policy reports these reasons in an interrupted result. Judge mode raises a `RuntimeError`. Inspect the saved work and delivery receipts before proceeding. Remote clients and custom transports need their own durable record.
 
 ## Use an LLM Judge
 
@@ -218,9 +220,11 @@ else:
     print(outcome.status, outcome.iterations, outcome.verdict)
 ```
 
-`max_iterations` counts all judge rounds, including the first. Its default is `10`. Check `outcome.status` for `complete` or `capped`. Handle `GoalAsked` when the agent needs user input. Other interruptions, such as a blocked correction, can raise `RuntimeError` in judge mode.
+`max_iterations` counts all judge rounds, including the first. Its default is `10`. On a `LocalConversation`, judge mode also checks a run that made progress before reaching `max_iteration_per_run`. Another attempt can follow within the goal and conversation budgets.
 
-For a single assessment without a follow-up, call `judge_goal(judge_llm, objective, events)` from the same module. This makes a new model call. Reuse `outcome.verdict` if you already have the assessment.
+Check `outcome.status` for `complete` or `capped`. Handle `GoalAsked` when the agent needs user input. Other interruptions, such as a blocked correction, can raise `RuntimeError` in judge mode. The verdict requires a boolean `complete` field. A missing or null score defaults to zero. A numeric string is accepted as a score, and a null `missing` field becomes an empty string. The judge retries a malformed verdict once against the same evidence. If parsing still fails, `run_goal` raises `ValueError`.
+
+For a single assessment, call `judge_goal(judge_llm, objective, events)` from the same module. By default, this makes one model call and returns an incomplete verdict if parsing fails. Pass `require_valid=True` to retry a malformed verdict once and raise `ValueError` if parsing still fails. Reuse `outcome.verdict` if you already have the assessment.
 
 Run the [LLM judge example](https://github.com/OpenHands/software-agent-sdk/blob/main/examples/01_standalone_sdk/54_goal_completion_loop.py) with your own credentials.
 
@@ -232,6 +236,6 @@ Use the [Agent Server goal endpoints](/sdk/guides/agent-server/conversation-goal
 
 Use `run_goal_loop` for a custom runtime. Send the initial objective yourself, then supply `run`, `evaluate`, `deliver` and `max_followups`. Read the result of each `run()` from `ctx.attempt`. Return `"delivered"`, `"blocked"` or `"superseded"` from `deliver(feedback)`. Your runtime must check approvals, reject stale work and enforce its execution budget.
 
-For a runtime built around a `LocalConversation`, pass `conversation=conversation` and use `deliver_goal_message(conversation, feedback)` in your delivery callback. This preserves prompt hooks and checks the active branch for fresh work. Use `send_objective=True` if Goal should also call your delivery function for the first message. Keep the same `goal_id` when recovering the same operation. An existing claim requires reconciliation before you grant a new attempt.
+For a runtime built around a `LocalConversation`, pass `conversation=conversation` and use `deliver_goal_message(conversation, feedback)` in your delivery callback. This preserves prompt hooks and checks the active branch for fresh work. Use `send_objective=True` if Goal should also call your delivery function for the first message. Pass `allow_iteration_limit=True` or `allow_paused=True` to `deliver_goal_message` when you allow correction from those boundaries.
 
-A scheduler can call `conversation.pause_for_goal()` during a local Goal run to reserve time for a final answer. A true return value means the request was accepted. When a tool worker makes the request, the conversation first waits for the active batch to settle. Check the Goal result before using any work. A cancellation can still interrupt the attempt. A checkpoint with no new work can request a correction or stop. It cannot certify success. Use `conversation.send_goal_reminder(text)` for a time warning during a run or after a scheduled pause. Check its delivery outcome before continuing. A user pause or a change of task still interrupts the goal.
+A scheduler can call `conversation.pause_for_goal()` during a local Goal run to reserve time for a final answer. A true return value means the request was accepted. When a tool worker makes the request, the conversation first waits for the active batch to settle. At a checkpoint with no new work, return `Continue` or `Stop`. A `Complete` decision yields an interrupted result with `reason="no_new_work"`. Use `conversation.send_goal_reminder(text)` for a time warning during the same active attempt, including after a scheduled pause. Check its delivery outcome before continuing. A cancellation, user pause or change of task can still interrupt the goal.
