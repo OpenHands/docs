@@ -37,6 +37,7 @@ Subscribe to `ConversationStateUpdateEvent` events with `key="goal"`. On reconne
 | `goal_id`, `policy_id` | Opaque identifiers for the goal and evaluator. |
 | `evaluation_id` | Identifier for the check when present. |
 | `delivery` | `delivered`, `blocked` or `superseded` when a message has a delivery outcome. |
+| `phase` | `delivering`, `ready`, `running` or `checking` while a step is in progress. Older events may omit this field. |
 
 Allow for older events that omit the identifiers and delivery outcome. A judge may request a correction that a hook blocks. Use `delivery` to tell whether it reached the agent.
 
@@ -44,7 +45,9 @@ Allow for older events that omit the identifiers and delivery outcome. A judge m
 
 Send a normal user message to take over, or call `/goal/stop` to interrupt the goal. An in-flight model call may finish before the conversation becomes idle.
 
-Resolve outstanding questions and tool approvals before calling `/goal/resume`. Resume on the same branch with the same judge configuration. The goal retains the objective, attempts already started and completed rounds. If the judge failed and the attempt is unchanged, an explicit resume can retry the same check with the same evaluation ID. This can spend more judge tokens without another agent attempt. A different judge model or router selection requires a new goal. A server restart can leave an interrupted goal that requires an explicit resume request.
+Resolve outstanding questions and tool approvals before calling `/goal/resume`. Resume on the same branch with the same judge configuration. The goal retains the objective, attempts already started and completed rounds. If the judge failed and the attempt is unchanged, an explicit resume can retry the same check with the same evaluation ID. This can spend more judge tokens without another agent attempt. A different judge model or router selection requires a new goal. If the server pauses after accepting a prompt but before starting work, resume reuses the accepted prompt. The allowance is charged when the agent starts.
+
+After an unexpected shutdown, inspect the latest status event. If the server cannot establish whether a message arrived, a run took effect or a check finished, resume returns `goal_reconciliation_required`. Compare the saved events with the external result before starting a new goal. Retain the evaluation ID and any recorded verdict for that investigation.
 
 If a hook blocks a correction, inspect the hook decision before resuming. The server reports `goal_feedback_blocked` while the active branch has no new user input or agent work. Address the blocker and send a new message. After a restart, submit fresh input if the server cannot confirm you intervened.
 
@@ -56,6 +59,6 @@ You can resume an `interrupted` goal. Start a new goal for a different objective
 | --- | --- |
 | Missing conversation | `404` |
 | Conversation or goal already running | `409` |
-| No resumable goal, incompatible judge or pending user decision | `400` |
+| No resumable goal, incompatible judge, pending user decision or unresolved operation | `400` |
 | Invalid objective or iteration cap | `400` or a validation error |
 | Server at capacity | `429` |
