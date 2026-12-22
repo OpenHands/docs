@@ -7,7 +7,7 @@ Use Agent Server goals to keep an agent working toward an objective in an existi
 
 For a UI flow such as a `/goal` command, let the user set an objective and display progress with stop and resume controls. To supply a Python completion check, use a local conversation with [`run_goal`](/sdk/guides/convo-goal).
 
-Start or resume goals with [`NeverConfirm()`](/sdk/guides/security#confirmation-policy) configured. Explicitly resolve pending tool approvals and answer any outstanding questions before starting or resuming. Changing to an approval policy during a goal interrupts the loop.
+Start or resume goals with action confirmation disabled ([`NeverConfirm()`](/sdk/guides/security#confirmation-policy)). Resolve pending tool approvals, unmatched tool calls and outstanding questions before starting or resuming. Enabling confirmation during a goal prevents further agent work. A completed terminal judgment can still end the goal.
 
 ## Behavior
 
@@ -19,7 +19,7 @@ When a client starts a goal, the agent-server follows these steps.
 4. Sends the objective as a Goal-attributed message into the conversation history.
 5. Runs the agent, judges the resulting events, and either emits `complete` / `capped` or sends a follow-up prompt and loops.
 
-A normal user message interrupts the active goal before that new user input is appended. This lets the user take control without losing the goal state.
+A normal user message interrupts the active goal before that new user input is appended. This lets the user take control without losing the goal state. An explicit stop, pause, or user takeover can cancel a background assessment before a verdict is available.
 
 ## Endpoints
 
@@ -61,13 +61,11 @@ The latest goal status is saved with the conversation. On reconnect, read `value
 
 Use `POST /goal/stop` to interrupt the background goal driver and preserve the conversation history. Wait for `status="interrupted"` and any in-flight run to finish.
 
+Use `POST /api/conversations/{conversation_id}/pause` to request a pause between agent steps. If a tool is running, the request returns immediately while the step finishes. The conversation continues to report `running` until it settles, and the goal's `interrupted` status may arrive after the response. Wait for both the run and the goal to settle before resuming.
+
 Use `POST /goal/resume` to resume an interrupted goal, including after a server restart. The goal retains the objective and the number of completed audit rounds. Resume uses the current judge configuration, so the model can change. Start a new goal after `complete` or `capped`, or to pursue a different objective.
 
-Resuming an interrupted audit can repeat a judge call. Inspect any uncertain tool effects before resuming after an unexpected shutdown. If a prompt hook blocks a goal message, address the hook's decision before resuming.
-
-<Note>
-Stopping is graceful. If a model call is already in flight, it may finish before the conversation becomes idle.
-</Note>
+Resuming an interrupted audit can repeat a judge call. After an unexpected shutdown, reconcile any tool calls that lack a recorded result before resuming. See [the goal prerequisites](/sdk/guides/convo-goal#overview) for handling unresolved tool calls. If a prompt hook blocks a goal message, address the hook's decision before resuming.
 
 ## Error Handling
 
@@ -76,6 +74,6 @@ Stopping is graceful. If a model call is already in flight, it may finish before
 | Conversation not found | `404` |
 | Conversation already running | `409` |
 | Another goal already running | `409` |
-| No resumable goal, unresolved user decision, or confirmation enabled | `400` |
+| No resumable goal, pending tool calls, unresolved user decision, or confirmation enabled | `400` |
 | Invalid objective or iteration cap | `400` / validation error |
 | Server at capacity | `429` |

@@ -9,7 +9,9 @@ import RunExampleCode from "/sdk/shared-snippets/how-to-run-example.mdx";
 
 Use `run_goal` when you want to check the agent's work after each run and send feedback until it meets your objective. A trusted Python function can verify a file or another result directly, or you can use a separate judge LLM to assess the conversation evidence.
 
-Each goal runs in the same conversation. Use goals for work that can proceed unattended. The [`NeverConfirm()`](/sdk/guides/security#confirmation-policy) policy must stay in effect throughout the goal. Explicitly approve or reject pending tool actions before starting. `run_goal` raises `ValueError` if confirmation is enabled or an approval is still pending.
+Each goal runs in the same conversation. Use goals for work that can proceed unattended, with action confirmation disabled ([`NeverConfirm()`](/sdk/guides/security#confirmation-policy)). Before starting or continuing agent work, `run_goal` raises `ValueError` if confirmation is enabled or a previous tool call is still pending. Resolve outstanding approvals through the normal confirmation flow.
+
+If a saved tool call lacks a result, determine whether it executed before continuing. Use `conversation.reject_pending_actions()` only for calls confirmed never executed, such as calls skipped after a finish in an older saved conversation. Reconcile any possible side effects and restore a consistent conversation state before retrying.
 
 ## How It Works
 
@@ -85,7 +87,11 @@ Read the `GoalResult` before using the work.
 | `value` | Optional value from `Complete` or `Stop`. |
 | `ask` | A `GoalAsked` with `ask_id` and `question` when a user answer is needed. |
 
-A pause, a pending user question, or a blocked goal message interrupts the loop. If a new user message arrives during the check, a passing result still applies to the work already checked. The new request remains unanswered. A correction would compete with that request, so the loop returns `interrupted` with `reason="new_input"` instead of sending it. Switching branches invalidates the check. An emoji reaction alone leaves the result valid. Exceptions from the function propagate to the caller, and invalid decisions raise `TypeError` or `ValueError`.
+A pause, a pending user question, or a blocked goal message can interrupt an attempt before a check runs.
+
+A returned `Complete` or `Stop` applies to the work already checked. Returning `Continue` with no follow-ups remaining produces `capped`. These terminal results stand even if the user sends a message, pauses, enables confirmation, or changes branches during the check. Later input or work on another branch still needs its own assessment.
+
+When `Continue` calls for another attempt, a new user message or branch change interrupts delivery with `reason="new_input"`. A pause interrupts it with `reason="paused"`. Enabling confirmation raises `ValueError` before further work. An emoji reaction alone leaves the correction eligible for delivery. Exceptions from the function propagate to the caller, and invalid decisions raise `TypeError` or `ValueError`.
 
 Your application owns persistence for callback results and remaining follow-up allowance. A new `run_goal` call starts a new bounded sequence of attempts. Inspect saved work and any effects of interrupted external operations before retrying.
 
@@ -235,7 +241,11 @@ The judge overload `run_goal(conversation, objective, judge_llm, max_iterations=
 | `iterations` | `int` | Number of audit rounds performed (≥ 1). |
 | `verdict` | `GoalVerdict` | The judge's last verdict. |
 
-When the agent needs an answer from the user, the call returns a `GoalAsked` with `ask_id` and `question`. Answer the question before calling `run_goal` again. The judge overload raises `RuntimeError` on interruption, including a pause or prompt veto. A message arriving during assessment preserves a pass for the prior work and interrupts an outstanding correction. An emoji reaction alone leaves the verdict valid. The background Agent Server endpoint has its own explicit [interruption rules](/sdk/guides/agent-server/conversation-goals).
+When the agent needs an answer from the user, the call returns a `GoalAsked` with `ask_id` and `question`. Answer the question before calling `run_goal` again.
+
+For both local and remote synchronous judge calls, returned `complete` and `capped` outcomes describe the work assessed, even if a message, pause, confirmation change, or branch navigation occurs during the assessment. Existing judge callers now receive `RuntimeError` when a proposed correction is interrupted by new input, navigation, or a pause. A prompt veto can also raise `RuntimeError`. An emoji reaction alone leaves the correction eligible for delivery.
+
+For remote judge calls, interruption detection covers pause or interrupt requests from the same client and changes visible in the server's status or active branch. A pause from another client can be invisible when both remain unchanged. The [Agent Server background goal](/sdk/guides/agent-server/conversation-goals) can cancel an assessment before it returns a verdict.
 
 The `GoalVerdict` is the judge's assessment for the round.
 
@@ -291,7 +301,7 @@ else:
     print(f"Still missing: {verdict.missing}")
 ```
 
-The judge renders conversation events as a plain `role: text` transcript and requests a JSON verdict. A missing or null `score` becomes zero, finite numeric strings are accepted as scores, and null `missing` becomes an empty string. The verdict requires a boolean `complete` field. An unparseable verdict is treated as incomplete so the loop can continue within its limit.
+The judge renders conversation events as a plain `role: text` transcript and requests a JSON verdict. The `complete` field must be an explicit boolean. With that field, a missing or null `score` defaults to zero. A supplied score must be a finite number or numeric string. Boolean scores, invalid types, and non-finite values make the verdict invalid. Null `missing` becomes an empty string. Invalid or unparseable verdicts are treated as incomplete so the loop can continue within its limit.
 
 ## Ready-to-run Example
 
