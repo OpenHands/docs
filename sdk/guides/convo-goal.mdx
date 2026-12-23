@@ -70,8 +70,38 @@ The function receives a `GoalContext` with information about the settled attempt
 | `round` | Attempt number, starting at 1. |
 | `remaining_followups` | Additional attempts still allowed. |
 | `stop_reason` | `finished`, `stuck`, or `iteration_limit`. |
+| `attempt_events` | Tuple of events on the active branch after the current objective or correction. It excludes the input itself, earlier attempts, and prior conversation history. |
 
-Use `check.conversation.state.active_branch()` under the state lock to inspect events on the current branch. Return your decision to the goal loop and keep any private verification data out of the feedback sent to the agent.
+To inspect the full branch, use `check.conversation.state.active_branch()` under the state lock. Keep private verification data out of the feedback sent to the agent.
+
+### Check a Reply to an Image
+
+For a local `run_goal(..., evaluate=...)` call, pass a nonempty string or an SDK `Message` with `role="user"` as the objective. With a vision-capable model, you can combine text and images.
+
+Set `image_url` to an image showing `2 + 3`. Use `get_agent_final_response(check.attempt_events)` to check only the current attempt's reply.
+
+```python icon="python"
+from openhands.sdk import ImageContent, Message, TextContent
+from openhands.sdk.conversation import get_agent_final_response
+from openhands.sdk.conversation.goal import Complete, Continue, run_goal
+
+
+def check_sum(check):
+    answer = get_agent_final_response(check.attempt_events).strip()
+    if answer == "5":
+        return Complete(answer)
+    return Continue("Check the sum again and reply with a single digit.")
+
+
+objective = Message(
+    role="user",
+    content=[
+        TextContent(text="Reply with the sum in the image as a single digit."),
+        ImageContent(image_urls=[image_url]),
+    ],
+)
+result = run_goal(conversation, objective, evaluate=check_sum, max_followups=2)
+```
 
 ### Set Limits and Inspect Results
 
@@ -87,7 +117,7 @@ Read the `GoalResult` before using the work.
 | `value` | Optional value from `Complete` or `Stop`. |
 | `ask` | A `GoalAsked` with `ask_id` and `question` when a user answer is needed. |
 
-A pause, a pending user question, or a blocked goal message can interrupt an attempt before a check runs.
+A pause, a pending user question, or a blocked goal message can interrupt an attempt before a check runs. If another user message arrives during the attempt, the local goal returns `interrupted` with `reason="new_input"` to avoid checking a different task. An SDK retry reminder stays within the same attempt.
 
 A returned `Complete` or `Stop` applies to the work already checked. Returning `Continue` with no follow-ups remaining produces `capped`. These terminal results stand even if the user sends a message, pauses, enables confirmation, or changes branches during the check. Later input or work on another branch still needs its own assessment.
 
@@ -95,7 +125,13 @@ When `Continue` calls for another attempt, a new user message or branch change i
 
 Your application owns persistence for callback results and remaining follow-up allowance. A new `run_goal` call starts a new bounded sequence of attempts. Inspect saved work and any effects of interrupted external operations before retrying.
 
-### Offline Example
+### Offline Examples
+
+The [three evaluator examples](https://github.com/OpenHands/software-agent-sdk/blob/main/examples/01_standalone_sdk/64_goal_evaluators.py) check for a successful file read, missing service labels, and a grading rule that rejects a valid answer. Run them with the local cost map to avoid a network lookup.
+
+```bash
+LITELLM_LOCAL_MODEL_COST_MAP=True uv run python examples/01_standalone_sdk/64_goal_evaluators.py
+```
 
 Run the [scripted completion-check example](https://github.com/OpenHands/software-agent-sdk/blob/main/examples/01_standalone_sdk/63_goal_completion_check.py) from the SDK repository root. It uses scripted agent replies to write a draft report and correct it after receiving feedback. No LLM credentials are required.
 
@@ -194,7 +230,7 @@ For remote conversations, use the LLM judge API below or the [Agent Server goal 
 
 ## Use an LLM Judge
 
-Use the judge overload of `run_goal` when completion needs a model-based assessment.
+Use the judge overload of `run_goal` when completion needs a model-based assessment. The transcript judge requires a nonempty string objective.
 
 ```python icon="python"
 from openhands.sdk import LLM, Agent, Conversation, Tool
