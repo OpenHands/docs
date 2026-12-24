@@ -3,23 +3,23 @@ title: Conversation Goals
 description: Add a resumable goal strategy to a normal agent-server conversation.
 ---
 
-A goal is an optional strategy on a normal remote conversation. It does **not** create a special conversation type, a fork, or a separate history. The agent-server keeps using the same conversation events and adds a background driver that audits progress toward the objective.
+Use Agent Server goals to keep an agent working toward an objective in an existing conversation. The background driver uses the conversation's agent LLM to judge progress and keeps the conversation history.
 
-Use this for UI flows such as a `/goal` command: the user sets an objective, the agent keeps working toward it, and the UI can show progress with stop/resume controls.
+For a UI flow such as a `/goal` command, let the user set an objective and display progress with stop and resume controls. To supply a Python completion check, use a local conversation with [`run_goal`](/sdk/guides/convo-goal).
+
+Start or resume goals with action confirmation disabled ([`NeverConfirm()`](/sdk/guides/security#confirmation-policy)). Resolve pending tool approvals, unmatched tool calls and outstanding questions before starting or resuming. Enabling confirmation during a goal prevents further agent work. A completed terminal judgment can still end the goal.
 
 ## Behavior
 
-When a client starts a goal, the agent-server:
+When a client starts a goal, the agent-server follows these steps.
 
-1. Finds the live conversation `EventService`.
-2. Rejects the request if the conversation or another goal is already running.
-3. Creates a `GoalController` from the objective and `max_iterations`.
-4. Starts a background task and returns immediately.
-5. Emits `ConversationStateUpdateEvent` with `key="goal"` and `status="running"`.
-6. Sends the objective as a normal user message into the same conversation history.
-7. Runs the agent, judges the resulting events, and either emits `complete` / `capped` or sends a follow-up prompt and loops.
+1. Rejects the request if the conversation or another goal is already running.
+2. Starts a background task and returns immediately.
+3. Emits `ConversationStateUpdateEvent` with `key="goal"` and `status="running"`.
+4. Sends the objective as a Goal-attributed message into the conversation history.
+5. Runs the agent, judges the resulting events, and either emits `complete` / `capped` or sends a follow-up prompt and loops.
 
-A normal user message interrupts the active goal before that new user input is appended. This lets the user take control without losing the goal state.
+A normal user message interrupts the active goal before that new user input is appended. This lets the user take control without losing the goal state. An explicit stop, pause, or user takeover can cancel a background assessment before a verdict is available.
 
 ## Endpoints
 
@@ -31,7 +31,7 @@ All endpoints are under the agent-server API prefix.
 | `POST /api/conversations/{conversation_id}/goal/stop` | Stop the active goal and record it as resumable. |
 | `POST /api/conversations/{conversation_id}/goal/resume` | Resume the most recent interrupted goal. |
 
-Start requests include the objective and an optional iteration cap:
+Send the objective and an optional iteration cap in the start request.
 
 ```json
 {
@@ -40,32 +40,32 @@ Start requests include the objective and an optional iteration cap:
 }
 ```
 
-`max_iterations` defaults to `10` and must be at least `1`.
+`max_iterations` limits the number of audit rounds, including the first. It defaults to `10` and must be at least `1`.
 
 ## Status Events
 
-Clients should render goal progress from streamed `ConversationStateUpdateEvent` events where `key == "goal"`. The `value` includes:
+Render goal progress from streamed `ConversationStateUpdateEvent` events where `key == "goal"`. The `value` includes the following fields.
 
 | Field | Meaning |
 | --- | --- |
 | `active` | Whether the goal driver is still active. |
 | `status` | `running`, `complete`, `capped`, or `interrupted`. |
-| `iteration` | Current audit round. |
+| `iteration` | Completed audit rounds. |
 | `max_iterations` | Iteration cap for this goal. |
 | `objective` | Original objective. |
 | `verdict` | Optional judge feedback for the latest round. |
 
-These status events are persisted with the conversation events, so resume can work after a server restart.
+The latest goal status is saved with the conversation. On reconnect, read `value.goal` from the WebSocket `full_state` snapshot, when present.
 
 ## Stop and Resume
 
-`POST /goal/stop` cancels the background goal driver if one is running. The cancel path records a `status="interrupted"` goal event, so the UI can stop showing the goal as active and the goal can be resumed later. It does not delete conversation history.
+Use `POST /goal/stop` to interrupt the background goal driver and preserve the conversation history. Wait for `status="interrupted"` and any in-flight run to finish.
 
-`POST /goal/resume` reads the last persisted goal status. It only resumes statuses that are not terminal; a goal with `status="complete"` or `status="capped"` is not resumable. Resume rebuilds the controller with the same objective and stored iteration, then continues with a resume prompt.
+Use `POST /api/conversations/{conversation_id}/pause` to request a pause between agent steps. If a tool is running, the request returns immediately while the step finishes. The conversation continues to report `running` until it settles, and the goal's `interrupted` status may arrive after the response. Wait for both the run and the goal to settle before resuming.
 
-<Note>
-Stopping is graceful. If a model call is already in flight, it may finish before the conversation becomes idle.
-</Note>
+Use `POST /goal/resume` to resume an interrupted goal, including after a server restart. The goal retains the objective and the number of completed audit rounds. Resume uses the current judge configuration, so the model can change. Start a new goal after `complete` or `capped`, or to pursue a different objective.
+
+Resuming an interrupted audit can repeat a judge call. After an unexpected shutdown, reconcile any tool calls that lack a recorded result before resuming. See [the goal prerequisites](/sdk/guides/convo-goal#overview) for handling unresolved tool calls. If a prompt hook blocks a goal message, address the hook's decision before resuming.
 
 ## Error Handling
 
@@ -74,7 +74,6 @@ Stopping is graceful. If a model call is already in flight, it may finish before
 | Conversation not found | `404` |
 | Conversation already running | `409` |
 | Another goal already running | `409` |
-| No resumable goal | `400` |
+| No resumable goal, pending tool calls, unresolved user decision, or confirmation enabled | `400` |
 | Invalid objective or iteration cap | `400` / validation error |
-
-There is no dedicated `GET /goal` endpoint. To restore UI state on load, read the conversation events and use the latest `ConversationStateUpdateEvent` with `key="goal"`.
+| Server at capacity | `429` |
