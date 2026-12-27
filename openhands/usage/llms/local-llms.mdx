@@ -64,7 +64,7 @@ Download and install the LM Studio desktop app from [lmstudio.ai](https://lmstud
 ![image](./screenshots/04_lm_studio_setup_devstral_part_1.png)
 
 5. Enable the "Show advanced settings" switch at the bottom of the Model settings flyout to show all the available settings.
-6. Set "Context Length" to at least 22000 (for lower VRAM systems) or 32768 (recommended for better performance) and enable Flash Attention.
+6. Set "Context Length" (see [How much context do you need?](#how-much-context-do-you-need) below) and enable Flash Attention.
 7. Click "Load Model" to start loading the model.
 
 ![image](./screenshots/05_lm_studio_setup_devstral_part_2.png)
@@ -88,58 +88,55 @@ docker exec -it openhands-app curl -s http://host.docker.internal:1234/v1/models
 If this returns the model list, the connection is working. If it hangs or errors, LM Studio is still bound to localhost only.
 </Warning>
 
-### 5. Start OpenHands
+### 5. Start Agent Canvas
 
-1. Make sure Docker is installed and running, then run:
+Install and start Agent Canvas as described in [Install Agent Canvas](/openhands/usage/agent-canvas/setup):
 
 ```bash
-docker run -it --rm --pull=always \
-    -e AGENT_SERVER_IMAGE_REPOSITORY=ghcr.io/openhands/agent-server \
-    -e AGENT_SERVER_IMAGE_TAG=1.26.0-python \
-    -e LOG_ALL_EVENTS=true \
-    -v /var/run/docker.sock:/var/run/docker.sock \
-    -v ~/.openhands:/.openhands \
-    -p 3000:3000 \
-    --add-host host.docker.internal:host-gateway \
-    --name openhands-app \
-    docker.openhands.dev/openhands/openhands:1.8
+npm install -g @openhands/agent-canvas
+agent-canvas
 ```
 
-2. Wait until the server is running (see log below):
+Agent Canvas is served at `http://localhost:8000`.
+
+<Note>
+If you run the Agent Canvas backend in Docker instead (see [Use Docker with Agent Canvas](/openhands/usage/agent-canvas/backend-setup/docker)), `localhost` inside the container is not your computer. Use `http://host.docker.internal:1234/v1` as the base URL below.
+</Note>
+
+### 6. Add an LLM profile for the LM Studio server
+
+Create an LLM profile as described in [Manage LLM Profiles](/openhands/usage/agent-canvas/llm-profiles) and [Configure a Model](/openhands/usage/agent-canvas/model-configuration), using the **Advanced** tab. Set the following values:
+
+- **Custom Model**: `openai/qwen/qwen3.6-35b-a3b` (the Model API identifier from LM Studio, prefixed with `openai/`). LiteLLM's native LM Studio prefix also works: `lm_studio/qwen/qwen3.6-35b-a3b`.
+- **Base URL**: `http://localhost:1234/v1`
+- **API Key**: `local-llm`, or any placeholder. LM Studio does not check it, but the field is required.
+
+Save the profile. Saving validates the configuration against LM Studio. Then make the profile the one your agent uses, start a new conversation, and send a short message to confirm the model responds. The first reply can take a minute or more, because the agent's system prompt and tool definitions are processed before the model answers.
+
+### How much context do you need?
+
+OpenHands sends its system prompt and tool definitions with every request, before any of your task. In one measured run, a one-line question to a fresh conversation was about **16,000 prompt tokens** (OpenHands agent-server 1.68.0). Tool output such as file reads, search results, and test logs then adds to the context on every step.
+
+| Context length | What to expect |
+|---|---|
+| 22k–32k | Only the smallest tasks. 32k leaves roughly half the window for the actual work. |
+| 64k | A workable minimum for coding tasks. |
+| 128k | More comfortable for longer sessions, at the cost of memory and slower prompt processing. |
+
+Small models also become less reliable as the context fills, even when it technically fits. If the agent loops or forgets instructions in a long session, start a new conversation.
+
+<Warning>
+LM Studio's just-in-time model loading uses its own default context length, not the one you last chose in the UI. If a model is unloaded and loaded again by a request, the context can fall back to a small default, such as 8192, and requests fail with an error like "The number of tokens to keep from the initial prompt is greater than the context length." Check the loaded context with `lms ps`, and reload the model with an explicit value:
+
+```bash
+lms unload qwen/qwen3.6-35b-a3b
+lms load qwen/qwen3.6-35b-a3b --context-length 65536 --parallel 1
 ```
-Digest: sha256:e72f9baecb458aedb9afc2cd5bc935118d1868719e55d50da73190d3a85c674f
-Status: Image is up to date for docker.openhands.dev/openhands/openhands:1.8
-Starting OpenHands...
-Running OpenHands as root
-14:22:13 - openhands:INFO: server_config.py:50 - Using config class None
-INFO:     Started server process [8]
-INFO:     Waiting for application startup.
-INFO:     Application startup complete.
-INFO:     Uvicorn running on http://0.0.0.0:3000 (Press CTRL+C to quit)
-```
 
-3. Visit `http://localhost:3000` in your browser.
+Setting `--parallel 1` avoids splitting the loaded context across several request slots.
+</Warning>
 
-### 6. Configure OpenHands to use the LLM server
-
-Once you open OpenHands in your browser, you'll need to configure it to use the local LLM server you just started.
-
-When started for the first time, OpenHands will prompt you to set up the LLM provider.
-
-1. Click "see advanced settings" to open the LLM Settings page.
-
-![image](./screenshots/07_openhands_open_advanced_settings.png)
-
-2. Enable the "Advanced" switch at the top of the page to show all the available settings.
-
-3. Set the following values:
-    - **Custom Model**: `openai/qwen/qwen3.6-35b-a3b` (the Model API identifier from LM Studio, prefixed with "openai/")
-    - **Base URL**: `http://host.docker.internal:1234/v1`
-    - **API Key**: `local-llm`
-
-4. Click "Save Settings" to save the configuration.
-
-![image](./screenshots/08_openhands_configure_local_llm_parameters.png)
+Models with a reasoning mode spend part of every response on reasoning tokens, which takes time and context. If responses are slow, check whether the model has a reasoning option you can turn off in LM Studio.
 
 That's it! You can now start using OpenHands with the local LLM server.
 
@@ -166,7 +163,7 @@ This section describes how to run local LLMs with OpenHands using alternative ba
 
 ```bash
 # ⚠️ WARNING: OpenHands requires a large context size to work properly.
-# When using Ollama, set OLLAMA_CONTEXT_LENGTH to at least 22000.
+# When using Ollama, set OLLAMA_CONTEXT_LENGTH to at least 32768 (64k or more is better for coding tasks).
 # The default (4096) is way too small — not even the system prompt will fit, and the agent will not behave correctly.
 OLLAMA_CONTEXT_LENGTH=32768 OLLAMA_HOST=0.0.0.0:11434 OLLAMA_KEEP_ALIVE=-1 nohup ollama serve &
 ollama pull qwen3.6:35b-a3b
@@ -180,7 +177,7 @@ ollama pull qwen3.6:35b-a3b
 
 1. Download Atomic Chat from [atomic.chat](https://atomic.chat/) or [GitHub Releases](https://github.com/AtomicBot-ai/Atomic-Chat/releases).
 2. Open Atomic Chat and **enable the local API server** in the app settings (defaults may vary by version; the API is usually served on **port 1337**).
-3. **Download and load a coding-capable model** with a **large context window**. OpenHands needs enough context for the system prompt and tools — use at least **~22k tokens**, and **32k+** when your hardware allows (same guidance as LM Studio on this page).
+3. **Download and load a coding-capable model** with a **large context window**. OpenHands needs enough context for the system prompt and tools — use at least **32k tokens**, and **64k+** when your hardware allows (see [How much context do you need?](#how-much-context-do-you-need)).
 
 <Note>
   Atomic Chat binds the local API to **loopback (`127.0.0.1`) by default**, so the OpenAI-compatible endpoint is not exposed on your LAN unless you explicitly change the server host and set an API key. For Docker on the host, use `host.docker.internal:1337/v1` as described below.
