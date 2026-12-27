@@ -1,0 +1,34 @@
+---
+title: Install Sysbox on Azure AKS
+sidebarTitle: Sysbox on AKS
+description: Enable Docker and Docker Compose in OpenHands sandboxes on a dedicated Azure Kubernetes Service node pool.
+---
+
+Use Sysbox on Azure Kubernetes Service (AKS) to build and run Docker images and run Docker Compose inside OpenHands Enterprise sandboxes. Sysbox is optional on AKS. Follow the [Azure AKS guide](/enterprise/k8s-install/aks) for the default runc setup.
+
+Opt-in Sysbox support is available starting with OpenHands Helm chart `0.139.0`. See the [0.139.0 release notes](/enterprise/release-notes/0.139.0).
+
+## Prerequisites
+
+- An OpenHands Enterprise Helm installation on AKS with a working runc sandbox. Save the Helm values that produced the working installation.
+- A new, dedicated Ubuntu 24.04 user node pool with containerd 2.x and the split CRI runtime configuration. The validated configuration uses AKS 1.35. Use a clean pool for Sysbox.
+- Azure permissions to create the node pool and Kubernetes permissions to install the DaemonSet, RuntimeClass, role bindings and admission policies.
+- Azure CLI, Bash, Git, Helm, jq and kubectl. Set `KUBECONFIG` to the target cluster and confirm that the Azure subscription and cluster match.
+
+## Install and Verify Sysbox
+
+1. Check out the OpenHands-Cloud source tag for your Helm chart version, such as `openhands/0.139.0`. From that checkout, follow the installer runbook to create a dedicated pool with one node and apply the AKS Sysbox installer. Use one installer for the `sysbox-runc` RuntimeClass. [Installer runbook](https://github.com/OpenHands/OpenHands-Cloud/blob/2c8a360e597c2a6f9dcfe36b4283d44755e2dc0e/aks-install/sysbox-eval/README.md#sequence)
+2. Wait for the installer to finish. Confirm the pool has a verified node, that the node advertises `sysbox-runc` with user namespaces enabled, and that the Docker build and run smoke test passes. [Readiness and acceptance steps](https://github.com/OpenHands/OpenHands-Cloud/blob/2c8a360e597c2a6f9dcfe36b4283d44755e2dc0e/aks-install/sysbox-eval/README.md#readiness-and-acceptance)
+3. Upgrade your existing Helm release with your normal values files, including your saved runc settings. Add `-f aks-install/sysbox-eval/values-sysbox-eval.yaml` last. Keep this overlay in subsequent upgrades while Sysbox is enabled.
+4. Start a new OpenHands conversation. Confirm its sandbox runs on the dedicated pool with `runtimeClassName: sysbox-runc` and `hostUsers: false`. Ask the agent to build and run a small Docker image or start a Docker Compose service.
+
+## Scale the Pool
+
+Start with one verified node. Set a finite maximum sized for your workload when enabling autoscaling. To use a minimum of zero, install the optional capacity bootstrap and apply the cold-start Helm overlay before setting the pool minimum to zero. Start a new conversation from an empty pool and allow time for AKS to provision and verify a node. [Autoscaling runbook](https://github.com/OpenHands/OpenHands-Cloud/blob/2c8a360e597c2a6f9dcfe36b4283d44755e2dc0e/aks-install/sysbox-eval/README.md#scale-from-zero-opt-in-bootstrap)
+
+## Return to runc
+
+1. Stop active Sysbox sandboxes. Keep your runc pool available.
+2. Upgrade the Helm release with the saved runc values. Omit the Sysbox and cold-start overlays. Apply the saved values without `--reuse-values` so the previous Sysbox settings are cleared.
+3. Start a new conversation. Confirm its sandbox lands on the runc pool and has no `runtimeClassName`.
+4. To remove Sysbox entirely, follow the teardown procedure and remove the dedicated Sysbox pool after its workloads have stopped. [Teardown procedure](https://github.com/OpenHands/OpenHands-Cloud/blob/2c8a360e597c2a6f9dcfe36b4283d44755e2dc0e/aks-install/sysbox-eval/README.md#teardown)
