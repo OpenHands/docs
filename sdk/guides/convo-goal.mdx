@@ -1,42 +1,248 @@
 ---
 title: Goal Completion Loop
-description: Drive a conversation toward a verifiable objective with a judge-driven, self-continuing completion loop.
+description: Drive a conversation toward an objective with a Python completion check or an LLM judge.
 ---
 
 import RunExampleCode from "/sdk/shared-snippets/how-to-run-example.mdx";
 
-> A ready-to-run example is available [here](#ready-to-run-example)!
-
 ## Overview
 
-A plain `conversation.run()` stops as soon as the agent *thinks* it is done. The `/goal` command is stricter: after each run it asks a second **judge LLM** to audit the transcript for authoritative evidence — file contents, command output, test results — that the objective is *provably* complete. If something is still missing, the loop re-prompts the agent with the judge's feedback and runs again, until the goal is genuinely done or a hard iteration cap is reached.
+Use `run_goal` when you want to check the agent's work after each run and send feedback until it meets your objective. A trusted Python function can verify a file or another result directly, or you can use a separate judge LLM to assess the conversation evidence.
 
-That makes it a good fit for **verifiable objectives** like "make the tests pass", "produce a working CLI", or "publish a passing migration": the agent cannot finish just by claiming success — the judge has to see the green output first.
+Each goal runs in the same conversation. Use goals for work that can proceed unattended, with action confirmation disabled ([`NeverConfirm()`](/sdk/guides/security#confirmation-policy)). Before starting or continuing agent work, `run_goal` raises `ValueError` if confirmation is enabled or a previous tool call is still pending. Resolve outstanding approvals through the normal confirmation flow.
 
-**Use cases:**
-- **Test-driven objectives** — finish only when `pytest` (or any command) actually passes
-- **Multi-step deliverables** — keep the agent going until every requirement is verified
-- **Long-running tasks** — combine with a critic and stop hooks for full control over termination
-
-Like the [Critic](/sdk/guides/critic), `/goal` is an **extension applied to a conversation**: it composes with whatever agent, tools, or critic you already have. The critic governs each inner `run()`; the `/goal` loop governs the overall objective.
+If a saved tool call lacks a result, determine whether it executed before continuing. Use `conversation.reject_pending_actions()` only for calls confirmed never executed, such as calls skipped after a finish in an older saved conversation. Reconcile any possible side effects and restore a consistent conversation state before retrying.
 
 ## How It Works
 
+The goal loop sends the objective and runs the agent. After each settled attempt, it checks the work and either accepts it, stops, or sends feedback for another attempt within the goal's limit.
+
+The objective and follow-up messages go through the conversation's normal prompt hooks. Accepted messages appear in its event history with Goal attribution.
+
+## Use a Python Completion Check
+
+We recommend a Python function when you can verify the result directly. Give the agent a fresh workspace and read the artifact again after each attempt.
+
+In this example, `conversation` is a `LocalConversation` with a file editor. The agent must save the sum of two numbers as a single digit.
+
+```python icon="python"
+from pathlib import Path
+
+from openhands.sdk.conversation.goal import Complete, Continue, Stop, run_goal
+
+
+def evaluate(check):
+    report = Path(check.conversation.workspace.working_dir) / "report.txt"
+    try:
+        answer = report.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return Continue("Save your answer in report.txt in the workspace root.")
+    except PermissionError:
+        return Stop("workspace_access_required")
+
+    if answer != "5":
+        return Continue("The total is wrong. Add 2 and 3 again and update report.txt.")
+    return Complete(answer)
+
+
+result = run_goal(
+    conversation,
+    "Save the sum of 2 and 3 in report.txt as a single digit.",
+    evaluate=evaluate,
+    max_followups=2,
+)
+print(result.status, result.value)
 ```
-1. send objective                  →  agent runs, calls FinishAction
-2. judge LLM audits the transcript →  produces { score, complete, missing }
-3. if complete                     →  stop, return GoalOutcome(status="complete")
-   else if max_iterations reached  →  stop, return GoalOutcome(status="capped")
-   else                            →  send a follow-up with `missing`, run again
+
+Return the decision that matches the evidence.
+
+| Decision | Meaning |
+| --- | --- |
+| `Complete(value=None)` | The result satisfies your check. Pass an optional application value to the caller. |
+| `Continue(feedback)` | Ask the agent to make another attempt with nonempty feedback text. |
+| `Stop(reason, value=None)` | End without success with a nonempty reason and an optional value for review. |
+
+The function receives a `GoalContext` with information about the settled attempt.
+
+| Field | Meaning |
+| --- | --- |
+| `conversation` | The local conversation. |
+| `round` | Attempt number, starting at 1. |
+| `remaining_followups` | Additional attempts still allowed. |
+| `stop_reason` | `finished`, `stuck`, or `iteration_limit`. |
+| `attempt_events` | Tuple of events on the active branch after the current objective or correction. It excludes the input itself, earlier attempts, and prior conversation history. |
+
+To inspect the full branch, use `check.conversation.state.active_branch()` under the state lock. Keep private verification data out of the feedback sent to the agent.
+
+### Check a Reply to an Image
+
+For a local `run_goal(..., evaluate=...)` call, pass a nonempty string or an SDK `Message` with `role="user"` as the objective. With a vision-capable model, you can combine text and images.
+
+Set `image_url` to an image showing `2 + 3`. Use `get_agent_final_response(check.attempt_events)` to check only the current attempt's reply.
+
+```python icon="python"
+from openhands.sdk import ImageContent, Message, TextContent
+from openhands.sdk.conversation import get_agent_final_response
+from openhands.sdk.conversation.goal import Complete, Continue, run_goal
+
+
+def check_sum(check):
+    answer = get_agent_final_response(check.attempt_events).strip()
+    if answer == "5":
+        return Complete(answer)
+    return Continue("Check the sum again and reply with a single digit.")
+
+
+objective = Message(
+    role="user",
+    content=[
+        TextContent(text="Reply with the sum in the image as a single digit."),
+        ImageContent(image_urls=[image_url]),
+    ],
+)
+result = run_goal(conversation, objective, evaluate=check_sum, max_followups=2)
 ```
 
-Because `run_goal` drives the conversation you pass in (it does not fork or spin up a sidecar), every turn — objective, agent work, judge-driven follow-ups — lands in the same `conversation.state.events` history.
+### Set Limits and Inspect Results
 
-## Quick Start
+`max_followups` is a nonnegative integer and defaults to `9`. Set it to `2` for up to three attempts, including the first, or to `0` to check a single attempt. The check can accept the last attempt when no follow-ups remain. Return `Stop` to stop further work when your application has reached its own deadline or spending limit.
 
-```python icon="python" focus={2,7-8,22}
+Read the `GoalResult` before using the work.
+
+| Field | Meaning |
+| --- | --- |
+| `status` | `complete` for accepted work, `stopped` for an explicit stop, `capped` when an allowance is exhausted, or `interrupted` when execution cannot continue. |
+| `iterations` | Number of checks completed. |
+| `reason` | An optional stop reason supplied by the check, a cap such as `followup_limit` or `budget`, or an interruption reason such as `needs_answer`. |
+| `value` | Optional value from `Complete` or `Stop`. |
+| `ask` | A `GoalAsked` with `ask_id` and `question` when a user answer is needed. |
+
+A pause, a pending user question, or a blocked goal message can interrupt an attempt before a check runs. If another user message arrives during the attempt, the local goal returns `interrupted` with `reason="new_input"` to avoid checking a different task. An SDK retry reminder stays within the same attempt.
+
+A returned `Complete` or `Stop` applies to the work already checked. Returning `Continue` with no follow-ups remaining produces `capped`. These terminal results stand even if the user sends a message, pauses, enables confirmation, or changes branches during the check. Later input or work on another branch still needs its own assessment.
+
+When `Continue` calls for another attempt, a new user message or branch change interrupts delivery with `reason="new_input"`. A pause interrupts it with `reason="paused"`. Enabling confirmation raises `ValueError` before further work. An emoji reaction alone leaves the correction eligible for delivery. Exceptions from the function propagate to the caller, and invalid decisions raise `TypeError` or `ValueError`.
+
+Your application owns persistence for callback results and remaining follow-up allowance. A new `run_goal` call starts a new bounded sequence of attempts. Inspect saved work and any effects of interrupted external operations before retrying.
+
+### Recover from an Early Stop
+
+In a benchmark rollout, an agent can say “I'll look into it” and stop before using the workspace. The [rollout example](https://github.com/OpenHands/software-agent-sdk/blob/main/examples/01_standalone_sdk/64_goal_rollout.py) gives the agent up to two follow-ups in the same conversation. The benchmark grades the answer separately.
+
+1. The agent calls Finish immediately. The check asks it to try the task.
+2. The agent inspects the workspace and replies in prose. The check remembers the inspection and requests a fresh Finish.
+3. The agent calls Finish. The rollout ends without repeating the inspection or editing a file.
+
+Create one guard per task. The guard keeps workspace activity across attempts and checks for Finish only in `check.attempt_events`. Use this rule when the task requires workspace access. A direct answer can be sufficient for other tasks.
+
+```bash
+LITELLM_LOCAL_MODEL_COST_MAP=True uv run python examples/01_standalone_sdk/64_goal_rollout.py
+```
+
+### Check a Saved Artifact
+
+Run the [scripted completion-check example](https://github.com/OpenHands/software-agent-sdk/blob/main/examples/01_standalone_sdk/63_goal_completion_check.py) from the SDK repository root. It uses scripted agent replies to write a draft report and correct it after receiving feedback. No LLM credentials are required.
+
+```bash
+uv run python examples/01_standalone_sdk/63_goal_completion_check.py
+```
+
+```python icon="python" expandable examples/01_standalone_sdk/63_goal_completion_check.py
+"""Validate a workspace artifact with an application-supplied completion check."""
+
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+
+def main() -> None:
+    with TemporaryDirectory() as workspace:
+        os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
+        os.environ["LITELLM_LOCAL_ANTHROPIC_BETA_HEADERS"] = "True"
+        os.environ["OH_PERSISTENCE_DIR"] = str(Path(workspace) / "state")
+
+        from openhands.sdk import Agent, Conversation, Tool
+        from openhands.sdk.conversation.goal import (
+            Complete,
+            Continue,
+            GoalContext,
+            run_goal,
+        )
+        from openhands.sdk.llm import Message, MessageToolCall, TextContent
+        from openhands.sdk.testing import TestLLM
+        from openhands.tools.file_editor import FileEditorTool
+
+        def edit(call_id: str, **arguments: str) -> Message:
+            return Message(
+                role="assistant",
+                content=[],
+                tool_calls=[
+                    MessageToolCall(
+                        id=call_id,
+                        name=FileEditorTool.name,
+                        arguments=json.dumps(arguments),
+                        origin="completion",
+                    )
+                ],
+            )
+
+        report = Path(workspace) / "report.txt"
+        llm = TestLLM.from_messages(
+            [
+                edit("create", command="create", path=str(report), file_text="draft\n"),
+                Message(
+                    role="assistant", content=[TextContent(text="Report written.")]
+                ),
+                edit(
+                    "correct",
+                    command="str_replace",
+                    path=str(report),
+                    old_str="draft",
+                    new_str="approved",
+                ),
+                Message(
+                    role="assistant", content=[TextContent(text="Report corrected.")]
+                ),
+            ]
+        )
+
+        def evaluate(_check: GoalContext) -> Complete | Continue:
+            text = report.read_text().strip() if report.exists() else ""
+            if text == "approved":
+                return Complete(text)
+            return Continue("The report must contain 'approved'. Update the file.")
+
+        conversation = Conversation(
+            agent=Agent(llm=llm, tools=[Tool(name=FileEditorTool.name)]),
+            workspace=workspace,
+            persistence_dir=str(Path(workspace) / "state"),
+        )
+        result = run_goal(
+            conversation,
+            "Write an approved report.txt",
+            evaluate=evaluate,
+            max_followups=2,
+        )
+        assert result.status == "complete" and result.iterations == 2
+        print(f"Goal {result.status}: {result.value}")
+        conversation.close()
+        print(f"EXAMPLE_COST: {llm.metrics.accumulated_cost}")
+
+
+if __name__ == "__main__":
+    main()
+```
+
+For remote conversations, use the LLM judge API below or the [Agent Server goal endpoints](/sdk/guides/agent-server/conversation-goals). The Python callback is supported on `LocalConversation`.
+
+## Use an LLM Judge
+
+Use the judge overload of `run_goal` when completion needs a model-based assessment. The transcript judge requires a nonempty string objective.
+
+```python icon="python"
 from openhands.sdk import LLM, Agent, Conversation, Tool
-from openhands.sdk.conversation.goal import run_goal
+from openhands.sdk.conversation.goal import GoalAsked, run_goal
 from openhands.tools.file_editor import FileEditorTool
 from openhands.tools.terminal import TerminalTool
 
@@ -58,8 +264,11 @@ objective = (
 
 outcome = run_goal(conversation, objective, judge_llm, max_iterations=3)
 
-print(f"Goal {outcome.status} after {outcome.iterations} audit round(s).")
-print(f"Judge score: {outcome.verdict.score:.2f}")
+if isinstance(outcome, GoalAsked):
+    print(outcome.question)
+else:
+    print(f"Goal {outcome.status} after {outcome.iterations} audit round(s).")
+    print(f"Judge score: {outcome.verdict.score:.2f}")
 ```
 
 <Note>
@@ -68,41 +277,42 @@ Use a **separate `LLM` instance** (distinct `usage_id`) for the judge, even if y
 
 ## Understanding the Result
 
-`run_goal` returns a `GoalOutcome` that reports whether the loop ended cleanly or was capped, plus the judge's final verdict.
+The judge overload `run_goal(conversation, objective, judge_llm, max_iterations=...)` returns a `GoalOutcome` that reports whether the judge accepted completion or the cap was reached, plus the final verdict.
 
 | Field | Type | Description |
 |---|---|---|
-| `status` | `"complete"` \| `"capped"` | Whether the judge confirmed completion, or the loop hit `max_iterations`. |
+| `status` | `"complete"` \| `"capped"` | Whether the judge confirmed completion or the loop reached a limit. |
 | `iterations` | `int` | Number of audit rounds performed (≥ 1). |
 | `verdict` | `GoalVerdict` | The judge's last verdict. |
 
-The `GoalVerdict` is what the judge LLM produces every round:
+When the agent needs an answer from the user, the call returns a `GoalAsked` with `ask_id` and `question`. Answer the question before calling `run_goal` again.
+
+For both local and remote synchronous judge calls, returned `complete` and `capped` outcomes describe the work assessed, even if a message, pause, confirmation change, or branch navigation occurs during the assessment. Existing judge callers now receive `RuntimeError` when a proposed correction is interrupted by new input, navigation, or a pause. A prompt veto can also raise `RuntimeError`. An emoji reaction alone leaves the correction eligible for delivery.
+
+For remote judge calls, interruption detection covers pause or interrupt requests from the same client and changes visible in the server's status or active branch. A pause from another client can be invisible when both remain unchanged. The [Agent Server background goal](/sdk/guides/agent-server/conversation-goals) can cancel an assessment before it returns a verdict.
+
+The `GoalVerdict` is the judge's assessment for the round.
 
 | Field | Type | Description |
 |---|---|---|
-| `score` | `float` (0.0–1.0) | Probability that the full objective is **provably** done. |
+| `score` | `float` (0.0–1.0) | The judge's estimated completion score. |
 | `complete` | `bool` | Whether the judge considers the objective complete. |
 | `missing` | `str` | Concise description of what remains, or empty if complete. |
 
-The `missing` field is what the loop feeds back to the agent in the next follow-up turn, so the agent knows exactly which requirements still need verifiable evidence.
+The `missing` field is included in the next follow-up prompt when another round is needed. The judge assesses work even when a local run ends stuck or reaches its step limit, within the conversation and goal limits.
 
 ## Parameters
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
-| `conversation` | `BaseConversation` | — | The conversation to drive. Any agent/tools/critic config is supported. |
+| `conversation` | `BaseConversation` | — | An idle local or remote conversation. |
 | `objective` | `str` | — | The goal to pursue and audit against. Must be non-empty. |
-| `judge_llm` | `LLM` | — | The second LLM that grades completion. Should be independent from the agent's LLM. |
-| `max_iterations` | `int` | `10` | Hard cap on audit rounds before the loop returns `status="capped"`. |
+| `judge_llm` | `LLM` | — | The LLM that grades completion. Use a separate LLM instance. |
+| `max_iterations` | `int` | `10` | Maximum audit rounds, including the first. |
 
 ## Composing With a Critic
 
-`/goal` and a [Critic](/sdk/guides/critic) operate at different layers:
-
-- A **critic** governs each inner `run()` — it can refine the agent's work mid-run via iterative refinement.
-- The **`/goal` loop** governs the overall objective — it decides whether to re-prompt the agent at all.
-
-They compose without changes: attach a critic to the agent as usual, then drive the conversation with `run_goal`. Every inner `run()` still consults the critic; the outer loop still re-runs until the judge is satisfied.
+Attach a [critic](/sdk/guides/critic) to the agent as usual, then use `run_goal` to drive the conversation. The critic refines the agent's work inside each `run()`. The goal loop checks the overall objective between runs.
 
 ```python icon="python" focus={1,5-7,11}
 from openhands.sdk.critic import APIBasedCritic
@@ -118,53 +328,24 @@ conversation = Conversation(agent=agent, workspace=workspace)
 outcome = run_goal(conversation, objective, judge_llm, max_iterations=5)
 ```
 
-## Lower-Level Building Blocks
+## Make a Single Assessment
 
-`run_goal` is a thin synchronous driver over a transport-agnostic controller. If you need to integrate the loop into a custom driver (async, agent-server, UI progress reporting), reach for the building blocks directly.
-
-### `GoalController`
-
-`GoalController` owns the continue-vs-stop decision logic and the iteration cap. It does **no conversation transport I/O** — the driver owns sending messages and running the agent — but it *does* own the judge call: `on_run_finished()` synchronously invokes the judge LLM, so treat that call as blocking.
-
-```python icon="python"
-from openhands.sdk.conversation.goal import GoalController, GoalDone
-
-controller = GoalController(objective, judge_llm, max_iterations=10)
-conversation.send_message(controller.start())
-
-while True:
-    conversation.run()
-    step = controller.on_run_finished(conversation.state.events)
-    if isinstance(step, GoalDone):
-        outcome = step.outcome
-        break
-    # step is GoalContinue — feed the follow-up back to the agent
-    conversation.send_message(step.followup)
-```
-
-That split lets a synchronous driver and an asynchronous agent-server task share the **exact same decision logic** — only the I/O loop differs.
-
-### `judge_goal`
-
-`judge_goal` is the reusable kernel: a synchronous, LLM-backed evaluator with signature `judge_goal(judge_llm, objective, events) → GoalVerdict` and no dependency on the loop. It calls the judge LLM each time, so it is not a pure function. Use it directly to build a `/status` command, a stop hook, or a server endpoint:
+Use `judge_goal(judge_llm, objective, events)` for a single LLM assessment. For a local conversation, pass events from the active branch.
 
 ```python icon="python"
 from openhands.sdk.conversation.goal import judge_goal
 
-verdict = judge_goal(judge_llm, objective, conversation.state.events)
+with conversation.state as state:
+    events = state.active_branch()
+
+verdict = judge_goal(judge_llm, objective, events)
 if verdict.complete:
     print("Done!")
 else:
     print(f"Still missing: {verdict.missing}")
 ```
 
-The judge renders the conversation as a plain `role: text` transcript and asks the LLM for a strict-JSON verdict. The agent's system prompt is intentionally excluded from the transcript to keep judge token cost low — it carries no goal-specific evidence.
-
-## Notes
-
-- **Goal vs. Critic.** A critic scores each `run()` and triggers refinement turns inside one run. The `/goal` loop drives the *overall* objective from the outside. The two compose: the critic improves each turn; the goal loop ensures the right number of turns happen.
-- **No fork.** `run_goal` drives the conversation you pass in — it does **not** create a sidecar conversation. All goal-related events land in the same `conversation.state.events` history.
-- **Conservative parsing.** If the judge response cannot be parsed as JSON, the verdict falls back to `score=0.0, complete=False` so the loop keeps working rather than falsely finishing.
+The judge renders conversation events as a plain `role: text` transcript and requests a JSON verdict. The `complete` field must be an explicit boolean. With that field, a missing or null `score` defaults to zero. A supplied score must be a finite number or numeric string. Boolean scores, invalid types, and non-finite values make the verdict invalid. Null `missing` becomes an empty string. Invalid or unparseable verdicts are treated as incomplete so the loop can continue within its limit.
 
 ## Ready-to-run Example
 
@@ -205,7 +386,7 @@ import os
 import tempfile
 
 from openhands.sdk import LLM, Agent, Conversation, Tool
-from openhands.sdk.conversation.goal import run_goal
+from openhands.sdk.conversation.goal import GoalAsked, run_goal
 from openhands.tools.file_editor import FileEditorTool
 from openhands.tools.terminal import TerminalTool
 
@@ -235,6 +416,8 @@ objective = (
 
 # Drive the conversation toward the objective, re-judging after each run.
 outcome = run_goal(conversation, objective, judge_llm, max_iterations=3)
+# This agent has no ask_user tool, so it never stops on a question for the user.
+assert not isinstance(outcome, GoalAsked)
 
 print("\n" + "=" * 70)
 print(f"Goal {outcome.status} after {outcome.iterations} audit round(s).")
