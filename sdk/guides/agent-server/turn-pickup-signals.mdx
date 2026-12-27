@@ -1,0 +1,74 @@
+---
+title: Turn Pickup Signals
+description: Notify a host process when the agent picks up user messages and when a run ends.
+---
+
+<Note>
+Turn pickup signals are available in OpenHands SDK and agent server `v1.68.0` and later.
+</Note>
+
+Use turn pickup signals when a process outside the agent server, such as a sandbox host, needs to know when the agent starts reading a user message and when a run ends. The agent sends each signal to a Unix socket that your process listens on.
+
+## Enable Signals
+
+Set `OH_TURN_PICKUP_SOCKET` to the socket path in the agent server's environment before it starts. When the variable is not set, no signals are sent. If the agent server runs in a container, mount the socket into the container and use its path inside the container.
+
+The variable works the same way for a conversation that runs in your own Python process. Set it before you create the conversation.
+
+## Signal Format
+
+Each signal is one JSON line on its own connection:
+
+```json
+{"op": "turn_pickup", "conversation_id": "c8be03b7-9879-43f7-8c87-9176cf12fbc9", "pickup_id": "624aba7e048343b4b5e14a05bf3ef3a9", "message_ids": ["f5be0006-e9b0-4fe0-b200-03f1c044dc78"], "pickup_realtime_ns": 1796920211729295047}
+{"op": "turn_finished", "conversation_id": "c8be03b7-9879-43f7-8c87-9176cf12fbc9"}
+```
+
+- **`turn_pickup`**: the agent is about to read the user messages in `message_ids`, oldest first. Each ID is the event ID of a user `MessageEvent` in the conversation. `pickup_id` is a new random ID for each signal. `pickup_realtime_ns` is the wall-clock time when the signal was queued, in nanoseconds since the Unix epoch.
+- **`turn_finished`**: a run ended. Every run sends it, including a run that failed or read no new messages.
+
+## When Signals Are Sent
+
+- A standard agent sends `turn_pickup` before the step that reads new user messages. A message sent while the agent is busy is reported before the agent's next step.
+- An [ACP agent](/sdk/guides/agent-acp) sends `turn_pickup` for the user message it sends to the ACP server as a prompt.
+- Each message is reported once while the conversation is loaded. After a conversation is resumed, for example when the agent server restarts, the first `turn_pickup` covers the user messages sent after the agent's last event.
+- Conversations started by the [task tool](/sdk/guides/task-tool-set) or by [agent hooks](/sdk/guides/hooks#agent-based-hooks) don't send signals.
+
+## Delivery
+
+- The agent never waits for your process. The SDK queues each signal, and a background thread connects to the socket, writes the line, and closes the connection. The SDK reads no reply.
+- Signals arrive one connection at a time, in the order the SDK queued them.
+- The SDK drops a signal it can't deliver, for example when nothing listens on the socket or a connection or write takes longer than one second. It also drops new signals while 64 are waiting. Dropped signals are not retried.
+- Signals are not recorded in the conversation's events. Keep your own record if you need one, for example keyed by `message_ids`.
+
+## Receiver Example
+
+This receiver prints each signal it gets:
+
+```python icon="python" receiver.py
+import json
+import os
+import socket
+
+path = os.environ["OH_TURN_PICKUP_SOCKET"]
+if os.path.exists(path):
+    os.remove(path)
+
+with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+    server.bind(path)
+    server.listen()
+    while True:
+        connection, _ = server.accept()
+        with connection, connection.makefile("rb") as stream:
+            print(json.loads(stream.readline()), flush=True)
+```
+
+Start the receiver, then the agent server, with the same socket path:
+
+```bash
+export OH_TURN_PICKUP_SOCKET=/tmp/turn-pickup.sock
+python receiver.py &
+python -m openhands.agent_server --host 127.0.0.1 --port 8000
+```
+
+When a client sends a message and runs the conversation, the receiver prints a `turn_pickup` signal with the message ID, then a `turn_finished` signal when the run ends.
