@@ -1,0 +1,271 @@
+---
+title: Build a PR Review Factory in Git
+sidebarTitle: Factory in Git
+description: Define a GitHub pull request review automation in a factory manifest, then install and update it from a Git commit.
+---
+
+Start with a factory that contains one automation. Give that automation a GitHub trigger, a command that tells the reviewer what to do, and an Agent Profile that controls how it runs. Install the factory from a Git commit so you can preview, apply, and roll back changes to the automation.
+
+A factory can contain several automations, such as issue triage, implementation, PR review, and QA. This example uses one `review` automation.
+
+## Before You Start
+
+Factories are in beta. This walkthrough uses the Factory Spec API to install and update a group of automations from Git. To verify the factory in Agent Canvas, have a Super Admin turn on **Enable Factories (beta)** under **Instance Settings**. For a standalone automation, see [Managing Automations with Git](/openhands/usage/agent-canvas/ci-deployment).
+
+Use an OpenHands Enterprise deployment with the Factory Spec API and [Agent Profiles enabled](/enterprise/agent-profiles). Set up [GitHub events](/enterprise/automations/github-events) for the target repository. Use a Git repository accessible to your deployment for the factory files.
+
+## Explore the Repository
+
+```text
+examples/pr-review-factory/
+├── .plugin/plugin.json
+├── FACTORY.md
+└── automations/pr-review/
+    ├── .plugin/plugin.json
+    └── commands/review.md
+```
+
+## 1. Define the Factory
+
+Create **`examples/pr-review-factory/.plugin/plugin.json`** in your Git repository. Under `factory.automations`, the `review` member points to its automation plugin. The path starts at the root of the Git repository that contains the factory. Use `config_template` to pass your target GitHub repository to that member. Add another entry to the list for each additional automation.
+
+```json
+{
+  "name": "pr-review-factory",
+  "version": "1.0.0",
+  "factory": {
+    "schema_version": "openhands.factory.plugin.v1",
+    "inputs_schema": {
+      "type": "object",
+      "required": ["repository"],
+      "properties": { "repository": { "type": "string" } }
+    },
+    "automations": [
+      {
+        "id": "review",
+        "plugin": { "repo_path": "examples/pr-review-factory/automations/pr-review" },
+        "config_template": { "repository": "{{ inputs.repository }}" }
+      }
+    ]
+  }
+}
+```
+
+The factory manifest gives the member its ID and configuration. The relative plugin path tells OpenHands to load that member from the same Git commit as the factory.
+
+### Add the Factory Description
+
+Create `FACTORY.md` at the factory plugin root, next to the `.plugin` directory. In this example, that is `examples/pr-review-factory/FACTORY.md`. Use it to tell people what the factory does, which repositories it covers, and where to find the results.
+
+```markdown
+# PR Review Factory
+
+## Goal
+
+Review GitHub pull requests when they receive the `ready-for-review` label.
+
+## Linked repositories
+
+- `example-co/payments`
+
+## Review results
+
+Open the automation's run conversation to read the findings.
+```
+
+The Factory Spec API loads this Markdown as the factory description. The repository list is documentation. To change which repository the automation reviews, set `inputs.repository` when installing or updating the factory. The factory manifest passes that value to the review automation. The automation manifest supplies the trigger, and `commands/review.md` supplies the review instructions. To use the description as agent context, have the workflow read it explicitly.
+
+## 2. Define the Automation
+
+Create **`automations/pr-review/.plugin/plugin.json`** in the example directory at the path referenced by the factory manifest. In the `automation` block, define the GitHub event that starts the review, the command that runs, and the Agent Profile it requires.
+
+```json
+{
+  "name": "pr-review",
+  "version": "1.0.0",
+  "automation": {
+    "schema_version": "openhands.automation.plugin.v1",
+    "entrypoint": { "runner": "conversation", "command": "review" },
+    "runtime": {
+      "agent_profile": {
+        "required": true,
+        "default_name": "pr-reviewer",
+        "allowed_tools": ["terminal"]
+      }
+    },
+    "config_schema": {
+      "type": "object",
+      "required": ["repository"],
+      "properties": {
+        "repository": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$"
+        }
+      }
+    },
+    "suggested_trigger_template": {
+      "type": "event",
+      "source": "github",
+      "on": "pull_request.labeled",
+      "filter": "repository.full_name == `{{ json config.repository }}` && label.name == 'ready-for-review'"
+    }
+  }
+}
+```
+
+## 3. Connect the Trigger to the Review Command
+
+`suggested_trigger_template` starts the automation when someone adds `ready-for-review` to a GitHub PR in the configured repository. The repository value comes from the factory’s `config_template`. The backticks around that JSON-encoded value make it a JMESPath literal.
+
+When the event matches, `entrypoint.runner: conversation` starts an agent conversation and invokes `entrypoint.command: review`. That command resolves to **`commands/review.md`** inside the automation plugin. The command gets the event context, including the PR it should review.
+
+Write the review instructions in **`automations/pr-review/commands/review.md`**.
+
+```markdown
+Read the repository, PR number, and head commit from the GitHub event.
+Use the configured GitHub connection to retrieve the PR diff and inspect
+the relevant tests at that head commit. If you cannot read the requested
+revision, report that in the run conversation.
+
+Return findings in the run conversation. Include a file, line, and
+explanation of the failure each finding could cause. Leave approval
+and merge to the repository's human review flow.
+```
+
+## 4. Control the Agent That Runs the Command
+
+In the automation manifest, `runtime.agent_profile.default_name` selects an existing Agent Profile named `pr-reviewer`. Create that [Agent Profile](/enterprise/agent-profiles) in each target environment. The profile points to an LLM Profile for the model and to a Sandbox Spec for the execution environment.
+
+### Agent Profile and Model
+
+A saved Agent Profile can include these fields.
+
+```json
+{
+  "name": "pr-reviewer",
+  "agent_kind": "openhands",
+  "llm_profile_ref": "review-model",
+  "integration_refs": ["github"],
+  "mcp_server_refs": [],
+  "secret_refs": [],
+  "sandbox": { "spec_id": "review-linux" }
+}
+```
+
+To match the automation manifest’s tool allowlist, enable only the terminal tool. Set MCP servers and saved secrets to none in the saved Agent Profile. In the `review-model` LLM Profile, choose the provider and model, such as OpenAI with `gpt-5-mini`. Configure the provider credential in OpenHands. Give the profile’s GitHub connection read access to the target PR and repository.
+
+### Sandbox Spec
+
+On a supported Enterprise deployment, configure a [Sandbox Spec](/enterprise/sandbox-specs) and use its advertised ID as the Agent Profile’s `sandbox.spec_id`. Choose an image with the tooling the review command needs to fetch the PR diff and inspect its files.
+
+A saved Sandbox Spec on a remote Kubernetes runtime can include these fields.
+
+```json
+{
+  "id": "review-linux",
+  "name": "PR Review Linux",
+  "image": "registry.example.com/agent-server-review@sha256:<image-digest>",
+  "working_dir": "/home/openhands/workspace",
+  "egress_group": "review-egress"
+}
+```
+
+On deployments with [named egress groups](/enterprise/sandbox-specs), select a group whose network policy permits the GitHub access the reviewer needs. The Agent Profile and Sandbox Spec examples are excerpts of environment settings. Set them up separately and use the names and IDs from the target deployment when you install the factory.
+
+### What the Factory Applies From Git
+
+| Defined in Git and applied by the factory spec | Set up in each environment |
+| --- | --- |
+| Factory membership, automation plugin revisions, the target repository input, and the description in `FACTORY.md` | GitHub integration and access to the repository |
+| GitHub event, repository and label filter, and review prompt | The saved `pr-reviewer` Agent Profile and its LLM Profile, credentials, and Sandbox Spec |
+| The required Agent Profile name and exact tool allowlist. You can also declare nonempty MCP server and secret allowlists. | A custom webhook registration, if you use a custom source instead of GitHub |
+
+OpenHands resolves the profile name to a saved profile at install. Factory preview compares the declared requirements. Editing the saved profile’s model or sandbox separately does not change the Git commit and is outside the factory rollback.
+
+## Optional: Install and Verify the Example
+
+Commit the factory description, both manifests, and the review command to your Git repository. Set `OPENHANDS_HOST` to your Enterprise URL, `OPENHANDS_API_KEY` to an organization-bound API key with permission to manage automations, `FACTORY_REPO` to the owner and repository containing the factory files, and `FACTORY_REF` to the commit SHA. Replace `example-co/payments` in the install input and the description with the repository to review. The example uses `jq` and `curl`.
+
+Create the factory install request.
+
+```bash
+jq -n --arg repo "$FACTORY_REPO" --arg ref "$FACTORY_REF" '{
+  name: "PR Review Factory",
+  identifier: "pr-review-factory",
+  plugin: {
+    source: ("github:" + $repo),
+    repo_path: "examples/pr-review-factory",
+    ref: $ref
+  },
+  inputs: {repository: "example-co/payments"}
+}' > factory-install.json
+```
+
+To preview the resolved commit and trigger before creating anything, send the plugin source and inputs to preflight.
+
+```bash
+jq '{plugin, inputs}' factory-install.json |
+  curl --fail-with-body --silent --show-error \
+    -X POST "$OPENHANDS_HOST/api/automation/v1/factory-spec/preflight" \
+    -H "Authorization: Bearer $OPENHANDS_API_KEY" \
+    -H 'Content-Type: application/json' \
+    --data-binary @-
+```
+
+Check that `valid` is `true` and `factory.description` contains your Markdown. If the description is missing, check that `FACTORY.md` is in the directory selected by the factory's `repo_path` at the specified commit.
+
+Install the factory with an organization admin or owner account.
+
+```bash
+curl --fail-with-body --silent --show-error \
+  -X POST "$OPENHANDS_HOST/api/automation/v1/factory-spec" \
+  -H "Authorization: Bearer $OPENHANDS_API_KEY" \
+  -H 'Content-Type: application/json' \
+  --data-binary @factory-install.json
+```
+
+Save the factory ID returned by the install. The first request creates one factory and one review automation. A retry with the same identifier and resolved commit returns the existing factory and automation.
+
+In Agent Canvas, open **Factories**, select **PR Review Factory**, and open **Description**. Check that it displays the goal and linked repository from `FACTORY.md`. The tab appears when the installed factory has a description.
+
+Add `ready-for-review` to a test PR with a known bug. Open the run conversation in Agent Canvas and check that the reviewer identifies the expected file and line.
+
+### Update or Roll Back
+
+Review the description, manifest, or prompt change in Git. To preview an update, send the new plugin source and commit to `POST /api/automation/v1/factory-spec/{factory_id}/update/preflight`. To apply the update, send the same source and commit to `POST /api/automation/v1/factory-spec/{factory_id}/update` and include the preview’s `fingerprint`.
+
+To change the description, commit your edit to `FACTORY.md` and use the same preview and apply flow. Reopen **Description** to check the new text.
+
+To promote the automation, use the same commit and the production environment’s inputs. To restore the previous automation definition, preview and apply the earlier commit.
+
+## Optional: Trigger Review From Internal CI
+
+Use this variant when internal CI should request a review. Register the custom source in each environment before installing the factory. Keep credentials in the environment’s secret store. Configure CI to send a signed payload and reuse the same delivery ID when it retries. [Register a custom webhook](/openhands/usage/automations/event-automations#custom-webhooks)
+
+```json
+{
+  "name": "Internal CI review requests",
+  "source": "internal-ci",
+  "event_key_expr": "type",
+  "event_id_header": "X-Delivery-ID",
+  "signature_header": "X-Signature-256",
+  "signature_scheme": "hmac_sha256_hex"
+}
+```
+
+In the automation manifest, set the source to `internal-ci`, subscribe to `review.requested`, and use the repository filter for the CI payload.
+
+```json
+{
+  "type": "event",
+  "source": "internal-ci",
+  "on": "review.requested",
+  "filter": "repository == `{{ json config.repository }}`"
+}
+```
+
+Have CI send `repository`, `pull_request`, and `head_sha` with the event type. Update the review command to read those fields from the CI payload.
+
+## Optional: Test Reviewer Quality
+
+Before changing the prompt or model, run the reviewer against one PR with a known bug and one clean PR. Check that it finds the bug with a useful file and line reference and avoids reporting a blocking issue on the clean PR.
