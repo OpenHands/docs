@@ -255,6 +255,192 @@ for i, message in enumerate(llm_messages):
 
 <RunExampleCode path_to_script="examples/01_standalone_sdk/08_mcp_with_oauth.py"/>
 
+## MCP Resources and Prompts
+
+MCP servers can expose resources and prompts in addition to tools. A resource is content the server serves for reading, either at a fixed URI or through a URI template such as `docs://projects/{project_id}`. A prompt is a message template the server renders with arguments you supply.
+
+Use these functions from `openhands.sdk.mcp` to reach them:
+
+- `list_mcp_resources(mcp_config)` returns the resources and resource templates of each enabled server.
+- `read_mcp_resource(mcp_config, server, uri)` returns the content of a resource, or of a template URI with its parameters filled in.
+- `list_mcp_prompts(mcp_config)` returns the prompts of each enabled server together with their arguments.
+- `render_mcp_prompt(mcp_config, server, name, arguments)` returns the messages of a rendered prompt with their roles.
+
+The functions take the same `dict[str, MCPServer]` config as the agent. Pass the `server` argument to restrict a listing to one server. The SDK does not add resources or prompts to the conversation by itself. Read or render what you selected, put it in a message, and send the message with `conversation.send_message()`. Add a provenance header such as `[MCP resource server=kanban uri=docs://usage]` so the agent knows where the content came from.
+
+A server that does not implement resources or prompts raises `MCPCapabilityNotSupportedError`. Any other failure raises `MCPError` with the server name and the URI or prompt involved, and a timeout raises `MCPTimeoutError`.
+
+## Ready-to-Run MCP Resources and Prompts Example
+
+<Note>
+This example is available on GitHub: [examples/01_standalone_sdk/65_mcp_resources_prompts/main.py](https://github.com/OpenHands/software-agent-sdk/blob/main/examples/01_standalone_sdk/65_mcp_resources_prompts/main.py)
+</Note>
+
+The example talks to a local stdio server. It lists the resources and prompts, reads one resource and one template instance, renders a prompt with arguments, and composes both into a user message. It needs no LLM.
+
+```python icon="python" expandable examples/01_standalone_sdk/65_mcp_resources_prompts/main.py
+"""Use MCP Resources and Prompts from an OpenHands-native MCP config.
+
+MCP servers can advertise more than tools: resources (static or templated
+content, read on demand) and prompts (reusable message templates rendered
+server-side). This example lists and reads both against a local stdio
+server, renders a prompt with arguments, and shows the documented
+integration path: composing the selected content into a conversation
+message with its provenance.
+
+No LLM is needed to run this example.
+
+Usage:
+    uv run python examples/01_standalone_sdk/65_mcp_resources_prompts/main.py
+"""
+
+import sys
+from pathlib import Path
+
+from openhands.sdk import Message, TextContent
+from openhands.sdk.mcp import (
+    MCPServer,
+    list_mcp_prompts,
+    list_mcp_resources,
+    read_mcp_resource,
+    render_mcp_prompt,
+)
+
+
+mcp_config: dict[str, MCPServer] = {
+    "kanban": MCPServer(
+        command=sys.executable,
+        args=[str(Path(__file__).parent / "kanban_server" / "server.py")],
+    )
+}
+
+# 1. List resources and templates. Every item carries its server key.
+listings = list_mcp_resources(mcp_config)
+listing = listings["kanban"]
+for resource in listing.resources:
+    print(f"resource   {resource.uri}  ({resource.mime_type})  {resource.name}")
+for template in listing.templates:
+    print(f"template   {template.uri_template}  parameters={template.parameters}")
+
+# 2. Read a static resource on demand.
+usage = read_mcp_resource(mcp_config, "kanban", "docs://usage")[0]
+print(f"\nread docs://usage -> {usage.text}")
+
+# 3. Fill in a template's parameters and read the resolved instance.
+resolved = read_mcp_resource(mcp_config, "kanban", "docs://projects/acme-website")[0]
+print(f"read docs://projects/acme-website -> {resolved.text}")
+
+# 4. List prompts with their declared arguments.
+prompts = list_mcp_prompts(mcp_config)
+for prompt in prompts:
+    arguments = ", ".join(
+        f"{a.name}{' required' if a.required else ' optional'}"
+        for a in prompt.arguments
+    )
+    print(f"\nprompt     {prompt.name}({arguments})")
+
+# 5. Render a prompt server-side; messages keep their roles and content
+#    types.
+rendered = render_mcp_prompt(
+    mcp_config,
+    "kanban",
+    "plan_task",
+    {"task": "migrate the contact form", "project": "acme-website"},
+)
+for message in rendered.messages:
+    print(f"rendered   [{message.role}] {message.content.text}")
+
+# 6. Documented integration path: compose the explicitly selected content
+#    into one user message (with provenance) and send it to a
+#    conversation:
+#
+#     conversation.send_message(message)
+prompt_lines: list[str] = []
+for message in rendered.messages:
+    text = message.content.text
+    assert text is not None
+    prompt_lines.append(text)
+
+message_text = TextContent(
+    text=(
+        f"[MCP resource server=kanban uri={resolved.uri}]\n"
+        f"{resolved.text}\n\n"
+        f"[MCP prompt server={rendered.server} name={rendered.name}]\n"
+        + "\n".join(prompt_lines)
+    )
+)
+message = Message(role="user", content=[message_text])
+print(f"\nconversation message:\n{message_text.text}")
+
+print("EXAMPLE_COST: 0")
+```
+
+<RunExampleCode path_to_script="examples/01_standalone_sdk/65_mcp_resources_prompts/main.py"/>
+
+The example starts the server from [examples/01_standalone_sdk/65_mcp_resources_prompts/kanban_server/server.py](https://github.com/OpenHands/software-agent-sdk/blob/main/examples/01_standalone_sdk/65_mcp_resources_prompts/kanban_server/server.py) in the same directory. The server uses FastMCP to define one resource, one resource template, and one prompt:
+
+```python icon="python" expandable examples/01_standalone_sdk/65_mcp_resources_prompts/kanban_server/server.py
+"""Example MCP server advertising a resource, a resource template, and a prompt.
+
+Run by ``main.py`` over stdio; not meant to be executed directly.
+"""
+
+from typing import Annotated
+
+from fastmcp import FastMCP
+from pydantic import Field
+
+
+mcp = FastMCP("kanban")
+
+
+@mcp.resource(
+    "docs://usage",
+    name="usage-guide",
+    description="How to drive this kanban server.",
+    mime_type="text/plain",
+)
+def usage_guide() -> str:
+    return (
+        "Kanban usage: create a card with a title, move it through the "
+        "columns backlog -> doing -> review -> done, and archive finished "
+        "cards weekly."
+    )
+
+
+@mcp.resource(
+    "docs://projects/{project_id}",
+    name="project-notes",
+    description="Working agreement for one project.",
+    mime_type="text/plain",
+)
+def project_notes(project_id: str) -> str:
+    return (
+        f"Project {project_id}: keep cards under two days in 'doing', "
+        "review every pull request against the checklist, and never skip "
+        "the demo."
+    )
+
+
+@mcp.prompt(
+    name="plan_task",
+    description="Plan one task under a project using the project notes.",
+)
+def plan_task(
+    task: Annotated[str, Field(description="The task to plan.")],
+    project: Annotated[str, Field(description="Owning project.")] = "inbox",
+) -> str:
+    return (
+        f"Plan the task '{task}' for project '{project}'. Read the project "
+        "notes first, break the task into steps small enough to finish in "
+        "one day, and name the column each step starts in."
+    )
+
+
+if __name__ == "__main__":
+    mcp.run(transport="stdio", show_banner=False)
+```
+
 ## Next Steps
 
 - **[Custom Tools](/sdk/guides/custom-tools)** - Creating native SDK tools
