@@ -125,19 +125,20 @@ Create `customer-gateway.json` using the LiteLLM example below. The relay append
 }
 ```
 
-With `credential_header` set to `authorization`, the relay sends the member’s key as an `Authorization: Bearer` credential. If your gateway uses a different credential header, configure its name. The relay sends the key as the value of that header. Declare only capabilities your gateway supports. The relay builds the member’s model list from the catalog and their allowlist.
+With `credential_header` set to `authorization`, the relay sends the member’s key as an `Authorization: Bearer` credential. If your gateway uses a different credential header, configure its name. The relay sends the key as the value of that header. Declare only capabilities your gateway supports. The relay builds the member’s model list from the catalog and their allowlist. `set-org` refuses a file with an unsupported field and lists the supported fields.
 
 Use the OpenHands organization UUID and member user UUID. The organization members API, `GET /api/organizations/{org_id}/members`, lists the member identifiers.
 
 ```bash
 ORG_ID="<openhands-organization-uuid>"
 USER_ID="<openhands-member-user-uuid>"
-GATEWAY_ID="team-gateway"
 
 gateway_exec python -m server.customer_gateway.cli set-org \
-  --org "$ORG_ID" --gateway-id "$GATEWAY_ID" \
+  --org "$ORG_ID" \
   --profile-file /dev/stdin --disable < customer-gateway.json
 ```
+
+The first `set-org` for an organization generates its gateway ID, and later runs keep it. The output shows the ID. Earlier versions of this page passed `--gateway-id`. `set-org` still accepts the flag but ignores it.
 
 ### 2. Import one key per member
 
@@ -154,7 +155,7 @@ gateway_exec python -m server.customer_gateway.cli status \
   --org "$ORG_ID"
 ```
 
-Repeat `set-key` for each member. The status output shows the member’s enabled state, model allowlist, key fingerprint, and credential and policy versions. To rotate a key, keep the same member UUID and repeat the current model aliases in `--models`. The next request uses the new key. Check that your gateway records the request against the new key before revoking the old one. Rotating a key preserves the member’s enabled or disabled state.
+Repeat `set-key` for each member. Each member must have an active membership in the organization. The status output shows the member’s email, enabled state, model allowlist, key fingerprint, credential and policy versions, and when the gateway last accepted the key. The CLI doesn’t check keys with the gateway, so `last_validated_at` is empty for a key you set with `set-key`. To rotate a key, keep the same member UUID and repeat the current model aliases in `--models`. The next request uses the new key. Check that your gateway records the request against the new key before revoking the old one. Rotating a key preserves the member’s enabled or disabled state.
 
 ### 3. Set an organization LLM profile
 
@@ -184,11 +185,25 @@ the relay requires a sandbox started after the switch.
 
 ```bash
 gateway_exec python -m server.customer_gateway.cli set-org \
-  --org "$ORG_ID" --gateway-id "$GATEWAY_ID" \
+  --org "$ORG_ID" \
   --profile-file /dev/stdin < customer-gateway.json
 ```
 
 Start a fresh conversation in the organization after enabling routing.
+
+### Change the gateway URL
+
+To change the path in `base_url`, edit the catalog file and rerun `set-org`. Member keys stay in place.
+
+Changing the scheme, host, or port of `base_url` removes every member’s key for the organization. Add `--remove-member-keys` to confirm, then import each member’s key again:
+
+```bash
+gateway_exec python -m server.customer_gateway.cli set-org \
+  --org "$ORG_ID" \
+  --profile-file /dev/stdin --remove-member-keys < customer-gateway.json
+```
+
+Without the flag, `set-org` exits with the number of keys it would remove and changes nothing. Members can’t use the gateway until you import their keys again.
 
 ## Verify attribution and access
 
@@ -228,9 +243,9 @@ gateway_exec python -m server.customer_gateway.cli disable \
   --org "$ORG_ID" --user "$USER_ID"
 ```
 
-For organization rollback, stop gateway conversations and rerun `set-org` with the same gateway ID
-and catalog file, adding `--disable`. Restore the previous organization LLM profile and confirm
-its provider is configured before starting fresh conversations.
+For organization rollback, stop gateway conversations and rerun `set-org` with the same catalog
+file, adding `--disable`. The organization keeps its gateway ID. Restore the previous organization
+LLM profile and confirm its provider is configured before starting fresh conversations.
 
 To turn the relay off for the deployment, disable routing for every gateway-enabled organization
 first. Then remove the gateway overlay on Compose and recreate the app and worker. On Helm, set
@@ -244,6 +259,10 @@ encryption configuration together to retain access to the stored keys.
 | --- | --- |
 | `this sandbox predates the customer gateway; start a new conversation` | Start a fresh sandbox in the gateway-enabled organization. |
 | `no_credential` or `credential_disabled` | Run CLI `status` for the organization and check the member UUID, active membership, and enabled state. |
+| `set-key` exits with `is not an active member of org` | Confirm the member accepted their invitation and is active in the organization, then run `set-key` again. |
+| `set-key` exits with `cannot be sent in an HTTP header` | Copy the key again from your gateway. The key contains a line break, a non-ASCII character, or an invisible character. |
+| `set-org` exits with `unknown fields` | Remove the listed fields from the catalog file. The error lists the supported fields. |
+| `set-org` exits with `removes the N member keys` | The new `base_url` points to another host. See [Change the gateway URL](#change-the-gateway-url). |
 | `model_not_permitted` | Check the alias in the organization catalog and the member’s CLI allowlist, then check the virtual key’s model permissions in your gateway. |
 | `customer_gateway_key_rejected` | Check whether the member’s key expired or was revoked in your gateway. Rotate it through the CLI if needed. |
 | `llm_gateway_authorization_timeout` or `sandbox_status_unknown` | The request stopped in OpenHands before reaching the model provider. Check app and sandbox runtime health. |
