@@ -1,23 +1,28 @@
 ---
 title: Managing Automations with Git
-description: Review, version, and deploy automations with Git sync or CI.
+description: Compare Git Sync with plugin specs and use CI to review, deploy, and roll back automations.
 ---
 
-An automation starts commenting on the wrong pull requests. What changed, and how do you get back to the last version that worked? Git sync gives you a history to review. CI lets you validate changes before you deploy them.
+Use **commit-pinned plugin specs and CI** for production automations that need review before changes go live. A plugin spec packages executable code and its configuration schema. Use [Git Sync](/openhands/usage/agent-canvas/git-sync) when you need a Git mirror of existing automations you edit in OpenHands, not as a second way to deploy the same production automation.
 
-## Decide Whether Git Sync Already Meets Your Needs
+## Compare Deployment Workflows
 
-[Git sync](/openhands/usage/agent-canvas/git-sync) connects your backend's automations to one repository, branch and directory, with a separate configuration per organization in Enterprise. It exports changes from OpenHands and imports changes from Git.
+| Capability | Git Sync | Plugin specs with CI |
+| --- | --- | --- |
+| **Audit who changed what and when** | Exports show diffs, but commits use the sync identity, not the person who edited the automation in the UI or API. | Git history shows who changed the code or install config, when, and how. Record the deployment approver and commit in CI. |
+| **Review before changes go live** | You can review Git-side edits in pull requests. UI and API edits take effect before sync exports them. | Require pull request review and passing checks before CI can deploy the code or install config. |
+| **Control rollout and rollback** | Git edits apply on the next sync after merging to the watched branch. You can use separate branches for staging and production, but sync has no separate promotion gate. | Test a specific commit in staging, then promote that same commit with approval. Roll back by redeploying the previous approved commit and config. |
+| **Keep Git and the UI aligned** | One repository, branch, and directory per backend or Enterprise organization. Pending backend edits win conflicts, and branch rules that block direct pushes can leave Git behind. | Treat Git as the source of truth and deploy changes one way, from CI to OpenHands. Use the UI to inspect the deployed automation. Compare live settings with Git to detect out-of-band edits. |
+| **Reproduce the deployment as code** | Captures instance settings and uploaded bundles, but exports `agent_profile_id`, not the profile definition. | Version the code, plugin ref, trigger, and install config. The manifest can require a profile and restrict its tools, MCP servers, and secret references. Provision the actual profiles, integrations, and credentials separately. |
+| **Reuse and configure per install** | Copies an instance definition with its settings. | Publish plugins from team-owned repositories. Install the same plugin with different validated inputs and triggers. |
 
-**Use Git sync** if your teams are happy to share one repository. You can keep editing in the UI and review changes through pull requests from other branches without building a deployment job. The sync credential needs to be able to push directly to the synced branch.
+## Set Up a Reviewed Rollout
 
-Sync test to a staging branch and production to `main`. To promote changes, merge them into `main`.
+1. Commit the plugin manifest and code. In your deployment repo, record the plugin source, full commit SHA, trigger, and non-secret install config. Pin dependent plugins too. A branch or tag can move and is not a production pin.
+2. Review changes in a pull request. Run validation and tests, then deploy to staging. Use a separate event source or keep the test installation inactive when it shares production events.
+3. Require a separate production approval in CI. Promote the tested commit with the reviewed production config. Record the approval, commit, automation ID, and deployment result.
 
-### When CI Helps
-
-**Use CI** when teams want to keep automations in their own repositories, set their own checks and approvals, or choose which approved version to deploy to production and when.
-
-**If you use both, edit CI-managed automations in the team repository.** OpenHands also exports them to the sync repository. A pending API change wins and overwrites an edit made there. Otherwise, Git sync imports the edit, and the next CI deployment can overwrite those fields. A deploy can also overwrite edits made in the UI.
+Plugin specs do not enforce approval or prevent direct edits. Limit production writes to the deployment identity and an audited emergency path. Don't sync a CI-managed production backend bidirectionally. If you need a backup, export the definitions without importing them back automatically.
 
 ## Best Practices
 
@@ -34,12 +39,11 @@ See the [Event Sources guide](/openhands/usage/agent-canvas/automation-events) f
 
 | Automation | What you keep in Git | What CI sends to OpenHands |
 | --- | --- | --- |
+| Plugin spec | Plugin code and manifest, pinned source, and per-install settings | A request containing the plugin source and install settings |
 | Prompt-based | Prompt and configuration | A request containing the prompt and settings |
 | Custom script | Executable code and configuration | An uploaded code archive, followed by a request that references it |
 
 For example, a team could keep `prompt.txt` and `config.json` in `automations/pr-review/`.
-
-Git sync writes `automations/<slug>/automation.yaml` by default and expands bundle files into a `tarball/` directory next to it. Plugin-spec automations use a separate path and are outside this guide's scope.
 
 ## Make Each Team’s Automations Easy to Find
 
@@ -79,7 +83,9 @@ An admin or owner can also change the execution identity later. Wait for pending
 
 For a pull request reviewer, check the configuration and try a sample event against the filter. For a script, run its unit tests too.
 
-OpenHands has a validation endpoint that checks a proposed definition without creating or running an automation:
+For a plugin spec, validate the manifest and install config in CI, then create or update an inactive staging installation to check it against the target backend.
+
+For prompt presets, plugin presets, and custom scripts, use the validation endpoint to check the definition without creating or running an automation:
 
 ```http
 POST /api/automation/v1/validate
@@ -94,6 +100,12 @@ Check `valid` even on HTTP 200. If you sent a sample event, check `sampleEventMa
 Validation uses the CI caller's context for model and profile access and checks event sources in the caller's organization.
 
 To see whether the reviewer gives useful feedback, try it on sample tasks and read the results.
+
+## Deploy a Plugin Spec Automation
+
+**Create.** Send `name`, the `plugin` source and pinned `ref`, and the per-install `config` to `POST /api/automation/v1/plugin-spec`. Include a `trigger` if the manifest doesn't supply one, and set `state` to `INACTIVE` to keep the installation off until you're ready.
+
+**Update or roll back.** Send the `plugin` source with the approved `ref` to `PATCH /api/automation/v1/{automation_id}`. Include `config` or `trigger` if they change. Reuse the same automation ID so its history stays in one place.
 
 ## Deploy a Prompt-Based Automation
 
