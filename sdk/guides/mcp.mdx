@@ -77,6 +77,65 @@ mcp_config = {
 OAuth MCP servers require user interaction for the initial browser-based authentication. This means they are not suitable for fully automated/headless workflows. If you need headless access, check if the MCP provider offers API key authentication as an alternative.
 </Note>
 
+## MCP Tool Pinning
+
+An MCP server can change a tool's description or schema after your agent has started to use it. Set `tool_pinning` on a server to detect these changes:
+
+```python tool_pinning icon="python" wrap focus={6}
+from openhands.sdk.mcp import MCPServer
+
+mcp_config = {
+    "docs": MCPServer(
+        url="https://example.com/mcp",
+        tool_pinning="quarantine",
+    ),
+}
+agent = Agent(llm=llm, tools=tools, mcp_config=mcp_config)
+```
+
+Choose one of these modes for each server. We recommend `quarantine` for servers you do not control.
+
+| Mode | When a Tool Changes |
+|------|---------------------|
+| `off` (default) | The agent uses the new definition. You get no event. |
+| `warn` | The agent uses the new definition. You get an `MCPToolDriftEvent`. |
+| `quarantine` | The tool is hidden from the agent until you approve it. You get an `MCPToolDriftEvent`. |
+
+The first definition seen in a conversation becomes the baseline. The SDK compares the name, title, description, input schema, output schema, and annotations with the baseline when the conversation starts, when the server sends `notifications/tools/list_changed`, and after a reconnect. A renamed tool counts as a new tool. Baselines are kept when you [resume](/sdk/guides/convo-persistence) or [fork](/sdk/guides/convo-fork) a conversation.
+
+### Get Notified About Changes
+
+Use a callback to receive `MCPToolDriftEvent`. The event names the changed fields and is not sent to the LLM.
+
+```python tool_drift_callback icon="python" wrap
+from openhands.sdk import Conversation, Event
+from openhands.sdk.event import MCPToolDriftEvent
+
+
+def on_event(event: Event) -> None:
+    if isinstance(event, MCPToolDriftEvent):
+        print(f"{event.server}/{event.tool} changed: {event.changed_fields}")
+
+
+conversation = Conversation(agent=agent, workspace=workspace, callbacks=[on_event])
+```
+
+### Approve a Changed Tool
+
+List the changed tools, review their current definitions on the server, and approve the ones you accept:
+
+```python approve_mcp_tool icon="python" wrap
+for state in conversation.list_mcp_tool_states():
+    if state.status != "pinned":
+        print(state.server, state.tool, state.status, state.changed_fields)
+
+conversation.approve_mcp_tool("docs", "search")
+```
+
+Approval makes the latest definition the SDK has seen the new baseline. The SDK stores only hashes of each definition, so it cannot show you the previous text.
+
+You can list and approve tools in local conversations only. For conversations on an [agent server](/sdk/guides/agent-server/overview), use `warn`. Tool pinning has no effect for ACP agents.
+
 ## Ready-to-Run Basic MCP Usage Example
 
 <Note>
